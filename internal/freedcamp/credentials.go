@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // Credentials is a secured API key and its secret.
@@ -20,10 +21,13 @@ const credentialsHelp = "create a secured API key at https://freedcamp.com/manag
 //
 //  1. FREEDCAMP_API_KEY and FREEDCAMP_API_SECRET
 //  2. the JSON file named by FREEDCAMP_CREDENTIALS
-//  3. ~/.freedcamp-mcp.json
+//  3. freedcamp-mcp/credentials.json in the user config dir
+//     (~/.config on Linux, ~/Library/Application Support on macOS,
+//     %AppData% on Windows)
 //
-// The file looks like {"api_key": "...", "api_secret": "..."}. The second
-// return value says where the credentials came from, for logging.
+// The file looks like {"api_key": "...", "api_secret": "..."}. On Unix it
+// must not be readable by other users (chmod 600). The second return value
+// says where the credentials came from, for logging.
 func LoadCredentials() (Credentials, string, error) {
 	key, secret := os.Getenv("FREEDCAMP_API_KEY"), os.Getenv("FREEDCAMP_API_SECRET")
 	if key != "" || secret != "" {
@@ -36,11 +40,14 @@ func LoadCredentials() (Credentials, string, error) {
 	path := os.Getenv("FREEDCAMP_CREDENTIALS")
 	explicit := path != ""
 	if !explicit {
-		home, err := os.UserHomeDir()
+		dir, err := os.UserConfigDir()
 		if err != nil {
-			return Credentials{}, "", fmt.Errorf("no FREEDCAMP_API_KEY set and no home directory: %w", err)
+			return Credentials{}, "", fmt.Errorf("no FREEDCAMP_API_KEY set and no config directory: %w", err)
 		}
-		path = filepath.Join(home, ".freedcamp-mcp.json")
+		path = DefaultCredentialsPath(dir)
+	}
+	if err := checkPrivate(path); err != nil {
+		return Credentials{}, "", err
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -57,4 +64,27 @@ func LoadCredentials() (Credentials, string, error) {
 		return Credentials{}, "", fmt.Errorf("credentials file %s needs both api_key and api_secret; %s", path, credentialsHelp)
 	}
 	return c, path, nil
+}
+
+// DefaultCredentialsPath is where the credentials file lives inside the
+// user config dir.
+func DefaultCredentialsPath(configDir string) string {
+	return filepath.Join(configDir, "freedcamp-mcp", "credentials.json")
+}
+
+// checkPrivate refuses a credentials file that other users can read, like
+// ssh does for keys. A missing file is left to the caller. Windows has no
+// mode bits to check.
+func checkPrivate(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("credentials file %s can be read by other users (mode %04o); run: chmod 600 %s", path, info.Mode().Perm(), path)
+	}
+	return nil
 }

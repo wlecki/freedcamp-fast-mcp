@@ -26,11 +26,17 @@ The server reads, in this order:
 
 1. `FREEDCAMP_API_KEY` and `FREEDCAMP_API_SECRET`
 2. the JSON file in `FREEDCAMP_CREDENTIALS`
-3. `~/.freedcamp-mcp.json`
+3. `freedcamp-mcp/credentials.json` in your config dir: `~/.config` on
+   Linux, `~/Library/Application Support` on macOS, `%AppData%` on Windows
 
-```json
-{"api_key": "...", "api_secret": "..."}
+```sh
+mkdir -p ~/.config/freedcamp-mcp
+printf '{"api_key": "...", "api_secret": "..."}\n' > ~/.config/freedcamp-mcp/credentials.json
+chmod 600 ~/.config/freedcamp-mcp/credentials.json
 ```
+
+On Linux and macOS the server refuses a credentials file that other users
+can read.
 
 Requests are signed with HMAC-SHA1, so the secret is never sent. Without
 credentials the server still starts, and tool calls tell you what to set.
