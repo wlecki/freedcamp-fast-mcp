@@ -1,0 +1,42 @@
+version: 2
+
+project_name: freedcamp-mcp
+
+before:
+  hooks:
+    - go mod tidy
+    - go test ./...
+
+builds:
+  - main: ./cmd/freedcamp-mcp
+    binary: freedcamp-mcp
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+
+# A Homebrew tap needs its own repository. Uncomment once it exists.
+# brews:
+#   - repository:
+#       owner: wlecki
+#       name: homebrew-tap
+#     homepage: https://github.com/wlecki/freedcamp-fast-mcp
+#     description: MCP server for Freedcamp

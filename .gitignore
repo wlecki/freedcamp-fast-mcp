@@ -1,0 +1,4 @@
+/freedcamp-mcp
+/dist/
+*.test
+.freedcamp-mcp.json

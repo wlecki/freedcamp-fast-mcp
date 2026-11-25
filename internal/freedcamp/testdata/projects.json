@@ -1,0 +1,16 @@
+{
+  "http_code": 200, "msg": "OK", "error_id": 0,
+  "data": {
+    "projects": [
+      {"project_id": "415078", "role_name": "User", "role_type": "0", "project_name": "Website", "project_description": "Main site",
+       "project_color": "A86D54", "f_active": true, "project_unique_name": "by_api_6OI", "f_favorite": false,
+       "users": [132942, "309953"], "applications": [2, 3, 4]},
+      {"project_id": "415079", "role_name": "User", "role_type": "0", "project_name": "Old stuff", "project_description": "",
+       "project_color": "34ad22", "f_active": false, "users": [132942], "applications": [{"app_id": "2", "name": "To-Do's"}]}
+    ],
+    "groups": [
+      {"group_id": "267229", "name": "Clients", "description": "", "group_unique_name": "as_9Ra",
+       "projects": ["415078", "415079"], "applications": [], "f_managed": true}
+    ]
+  }
+}
