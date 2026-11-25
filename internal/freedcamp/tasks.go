@@ -159,6 +159,7 @@ type TaskRow struct {
 	AssignedToID  *string `json:"assigned_to_id,omitempty"`
 	MilestoneID   *string `json:"milestone_id,omitempty"`
 	DueDate       *string `json:"due_date,omitempty"`
+	StartDate     *string `json:"start_date,omitempty"`
 	ParentID      *string `json:"parent_id,omitempty"`
 	CommentsCount int     `json:"comments_count,omitempty"`
 }
@@ -175,7 +176,7 @@ func (t Task) row() TaskRow {
 	return TaskRow{
 		ID: t.ID, Title: t.Title, Status: statusName(t.Status), ListID: t.ListID,
 		AssignedToID: t.AssignedToID, MilestoneID: t.MilestoneID, DueDate: t.DueDate,
-		ParentID: t.ParentID, CommentsCount: t.CommentsCount,
+		StartDate: t.StartDate, ParentID: t.ParentID, CommentsCount: t.CommentsCount,
 	}
 }
 
@@ -392,6 +393,7 @@ type TaskFields struct {
 	Title       *string
 	Description *string
 	DueDate     *string
+	StartDate   *string
 	Priority    *int
 	ListID      *string
 	MilestoneID *string
@@ -401,13 +403,18 @@ type TaskFields struct {
 }
 
 func (f TaskFields) empty() bool {
-	return f.Title == nil && f.Description == nil && f.DueDate == nil && f.Priority == nil &&
+	return f.Title == nil && f.Description == nil && f.DueDate == nil && f.StartDate == nil && f.Priority == nil &&
 		f.ListID == nil && f.MilestoneID == nil && f.ParentID == nil && f.AssignedTo == nil && f.Status == nil
 }
 
 func (f TaskFields) validate() error {
 	if f.DueDate != nil {
 		if err := checkDate("due_date", *f.DueDate); err != nil {
+			return err
+		}
+	}
+	if f.StartDate != nil {
+		if err := checkDate("start_date", *f.StartDate); err != nil {
 			return err
 		}
 	}
@@ -441,6 +448,9 @@ func (f TaskFields) body() map[string]any {
 		// Always a YYYY-MM-DD string: an integer is accepted with 200 OK
 		// and wipes the date.
 		b["due_date"] = *f.DueDate
+	}
+	if f.StartDate != nil {
+		b["start_date"] = *f.StartDate // same as due_date
 	}
 	if f.Priority != nil {
 		b["priority"] = *f.Priority
@@ -497,6 +507,9 @@ func (f TaskFields) mismatches(t Task) []string {
 	}
 	if f.DueDate != nil && *f.DueDate != deref(t.DueDate) {
 		add("due_date", *f.DueDate, deref(t.DueDate))
+	}
+	if f.StartDate != nil && *f.StartDate != deref(t.StartDate) {
+		add("start_date", *f.StartDate, deref(t.StartDate))
 	}
 	if f.ParentID != nil && *f.ParentID != deref(t.ParentID) && !(*f.ParentID == "0" && t.ParentID == nil) {
 		add("parent_id", *f.ParentID, deref(t.ParentID))

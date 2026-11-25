@@ -394,6 +394,20 @@ func TestE2EWrite(t *testing.T) {
 	} else {
 		compareTask(t, c, &tc, pc, "clear due date", cleared, clearFields)
 	}
+	// The docs say plans without start dates store an empty one.
+	startFields := TaskFields{StartDate: str("2030-01-10")}
+	started, err := c.UpdateTask(ctx, task.ID, startFields)
+	if err != nil || len(started.Warnings) > 0 || started.StartDate == nil || *started.StartDate != "2030-01-10" {
+		t.Errorf("setting start date: %v %v %+v", err, started.Warnings, started.StartDate)
+	} else {
+		compareTask(t, c, &tc, pc, "set start date", started, startFields)
+	}
+	clearStart := TaskFields{StartDate: str("")}
+	if cleared, err := c.UpdateTask(ctx, task.ID, clearStart); err != nil || cleared.StartDate != nil {
+		t.Errorf("clearing start date: %v %+v", err, cleared.StartDate)
+	} else {
+		compareTask(t, c, &tc, pc, "clear start date", cleared, clearStart)
+	}
 	for _, s := range []string{"in_progress", "completed", "todo"} {
 		f := TaskFields{Status: &s}
 		if got, err := c.UpdateTask(ctx, task.ID, f); err != nil || len(got.Warnings) > 0 {

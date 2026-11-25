@@ -55,12 +55,18 @@ type API interface {
 	ReplyToDiscussion(ctx context.Context, id, text string) (fc.Discussion, error)
 }
 
+// Config holds server settings that don't need the API.
+type Config struct {
+	// DefaultProject is used by tools called without project_id.
+	DefaultProject string
+}
+
 // New builds the MCP server. getAPI is called on every tool call, so the
 // server can start (and answer tools/list) before credentials are set up;
 // a missing key then shows up as a tool error that says what to do.
-func New(version string, getAPI func() (API, error)) *mcp.Server {
+func New(version string, cfg Config, getAPI func() (API, error)) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "freedcamp", Version: version}, nil)
-	register(s, getAPI)
+	register(s, cfg, getAPI)
 	return s
 }
 

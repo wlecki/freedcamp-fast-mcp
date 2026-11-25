@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -76,7 +77,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	s := server.New(version, getAPI)
+	cfg := server.Config{DefaultProject: strings.TrimSpace(os.Getenv("FREEDCAMP_DEFAULT_PROJECT"))}
+	s := server.New(version, cfg, getAPI)
 	if err := s.Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
 		log.Fatal(err)
 	}

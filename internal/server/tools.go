@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -20,16 +21,21 @@ type projectsIn struct {
 }
 
 type projectIn struct {
-	ProjectID id `json:"project_id" jsonschema:"project id"`
+	ProjectID id `json:"project_id,omitempty" jsonschema:"default FREEDCAMP_DEFAULT_PROJECT"`
+}
+
+// archiveIn has no default project: archiving must name the project.
+type archiveIn struct {
+	ProjectID id `json:"project_id"`
 }
 
 type listsIn struct {
-	ProjectID id     `json:"project_id" jsonschema:"project id"`
+	ProjectID id     `json:"project_id,omitempty" jsonschema:"default FREEDCAMP_DEFAULT_PROJECT"`
 	App       string `json:"app,omitempty" jsonschema:"tasks (default) for task lists, discussions for discussion topics"`
 }
 
 type tasksIn struct {
-	ProjectID   id     `json:"project_id"`
+	ProjectID   id     `json:"project_id,omitempty" jsonschema:"default FREEDCAMP_DEFAULT_PROJECT"`
 	Status      string `json:"status,omitempty" jsonschema:"todo, in_progress, completed, open (all but completed) or all (default)"`
 	AssignedTo  id     `json:"assigned_to,omitempty" jsonschema:"filter by user_id; 0 for unassigned"`
 	ListID      id     `json:"list_id,omitempty" jsonschema:"filter by task list"`
@@ -52,11 +58,12 @@ type usersIn struct {
 }
 
 type taskCreateIn struct {
-	ProjectID   id     `json:"project_id"`
+	ProjectID   id     `json:"project_id,omitempty" jsonschema:"default FREEDCAMP_DEFAULT_PROJECT"`
 	Title       string `json:"title"`
 	ListID      id     `json:"list_id,omitempty" jsonschema:"task list; default is the project's first list"`
 	Description string `json:"description,omitempty" jsonschema:"HTML allowed"`
 	DueDate     string `json:"due_date,omitempty" jsonschema:"YYYY-MM-DD"`
+	StartDate   string `json:"start_date,omitempty" jsonschema:"YYYY-MM-DD"`
 	Priority    *int   `json:"priority,omitempty" jsonschema:"0 none, 1 low, 2 medium, 3 high"`
 	AssignedTo  id     `json:"assigned_to,omitempty" jsonschema:"user_id"`
 	ParentID    id     `json:"parent_id,omitempty" jsonschema:"parent task id, to create a subtask"`
@@ -68,6 +75,7 @@ type taskUpdateIn struct {
 	Title       *string `json:"title,omitempty"`
 	Description *string `json:"description,omitempty" jsonschema:"HTML, replaces the whole description. To keep formatting, edit description_html from fc_task_get with html=true"`
 	DueDate     *string `json:"due_date,omitempty" jsonschema:"YYYY-MM-DD, or empty to clear"`
+	StartDate   *string `json:"start_date,omitempty" jsonschema:"YYYY-MM-DD, or empty to clear"`
 	Priority    *int    `json:"priority,omitempty" jsonschema:"0 none, 1 low, 2 medium, 3 high"`
 	ListID      *id     `json:"list_id,omitempty"`
 	MilestoneID *id     `json:"milestone_id,omitempty"`
@@ -82,6 +90,7 @@ type bulkNewTask struct {
 	ListID      id     `json:"list_id,omitempty"`
 	Description string `json:"description,omitempty"`
 	DueDate     string `json:"due_date,omitempty" jsonschema:"YYYY-MM-DD"`
+	StartDate   string `json:"start_date,omitempty" jsonschema:"YYYY-MM-DD"`
 	Priority    *int   `json:"priority,omitempty"`
 	AssignedTo  id     `json:"assigned_to,omitempty"`
 	ParentID    id     `json:"parent_id,omitempty"`
@@ -89,7 +98,7 @@ type bulkNewTask struct {
 }
 
 type bulkCreateIn struct {
-	ProjectID id            `json:"project_id"`
+	ProjectID id            `json:"project_id,omitempty" jsonschema:"default FREEDCAMP_DEFAULT_PROJECT"`
 	Tasks     []bulkNewTask `json:"tasks" jsonschema:"tasks to create; title is required in each"`
 }
 
@@ -98,6 +107,7 @@ type bulkUpdate struct {
 	Title       *string `json:"title,omitempty"`
 	Description *string `json:"description,omitempty"`
 	DueDate     *string `json:"due_date,omitempty"`
+	StartDate   *string `json:"start_date,omitempty"`
 	Priority    *int    `json:"priority,omitempty"`
 	ListID      *id     `json:"list_id,omitempty"`
 	MilestoneID *id     `json:"milestone_id,omitempty"`
@@ -110,7 +120,7 @@ type bulkUpdateIn struct {
 }
 
 type listCreateIn struct {
-	ProjectID id     `json:"project_id"`
+	ProjectID id     `json:"project_id,omitempty" jsonschema:"default FREEDCAMP_DEFAULT_PROJECT"`
 	Title     string `json:"title"`
 }
 
@@ -119,7 +129,7 @@ type listArchiveIn struct {
 }
 
 type milestoneCreateIn struct {
-	ProjectID   id     `json:"project_id"`
+	ProjectID   id     `json:"project_id,omitempty" jsonschema:"default FREEDCAMP_DEFAULT_PROJECT"`
 	Title       string `json:"title"`
 	DueDate     string `json:"due_date,omitempty" jsonschema:"YYYY-MM-DD"`
 	Priority    *int   `json:"priority,omitempty" jsonschema:"default 1"`
@@ -128,7 +138,7 @@ type milestoneCreateIn struct {
 
 type milestoneUpdateIn struct {
 	MilestoneID id      `json:"milestone_id"`
-	ProjectID   id      `json:"project_id"`
+	ProjectID   id      `json:"project_id,omitempty" jsonschema:"default FREEDCAMP_DEFAULT_PROJECT"`
 	Title       *string `json:"title,omitempty"`
 	DueDate     *string `json:"due_date,omitempty" jsonschema:"YYYY-MM-DD"`
 	Priority    *int    `json:"priority,omitempty"`
@@ -147,7 +157,7 @@ type projectCreateIn struct {
 }
 
 type discussionsIn struct {
-	ProjectID id     `json:"project_id"`
+	ProjectID id     `json:"project_id,omitempty" jsonschema:"default FREEDCAMP_DEFAULT_PROJECT"`
 	Query     string `json:"query,omitempty" jsonschema:"text search in title and body"`
 	TopicID   id     `json:"topic_id,omitempty"`
 	Limit     int    `json:"limit,omitempty" jsonschema:"maximum number of results"`
@@ -158,7 +168,7 @@ type discussionIn struct {
 }
 
 type discussionCreateIn struct {
-	ProjectID     id     `json:"project_id"`
+	ProjectID     id     `json:"project_id,omitempty" jsonschema:"default FREEDCAMP_DEFAULT_PROJECT"`
 	Title         string `json:"title"`
 	Body          string `json:"body,omitempty" jsonschema:"HTML allowed"`
 	TopicID       id     `json:"topic_id,omitempty" jsonschema:"existing topic; see fc_lists with app=discussions"`
@@ -217,7 +227,18 @@ func ids(in []id) []string {
 	return out
 }
 
-func register(s *mcp.Server, getAPI func() (API, error)) {
+// project returns p, or the default project if p is empty.
+func (c Config) project(p id) (string, error) {
+	switch {
+	case p != "":
+		return string(p), nil
+	case c.DefaultProject != "":
+		return c.DefaultProject, nil
+	}
+	return "", errors.New("project_id is required (or set FREEDCAMP_DEFAULT_PROJECT)")
+}
+
+func register(s *mcp.Server, cfg Config, getAPI func() (API, error)) {
 	// Read
 
 	add(s, getAPI, "fc_whoami", "Check that the Freedcamp credentials work and show the current user.", readOnly,
@@ -233,6 +254,10 @@ func register(s *mcp.Server, getAPI func() (API, error)) {
 
 	add(s, getAPI, "fc_lists", "Task lists of a project, or its discussion topics with app=discussions.", readOnly,
 		func(ctx context.Context, a API, in listsIn) (any, error) {
+			p, err := cfg.project(in.ProjectID)
+			if err != nil {
+				return nil, err
+			}
 			app := fc.AppTasks
 			switch in.App {
 			case "", "tasks":
@@ -241,13 +266,17 @@ func register(s *mcp.Server, getAPI func() (API, error)) {
 			default:
 				return nil, fmt.Errorf("app must be tasks or discussions, got %q", in.App)
 			}
-			return a.Lists(ctx, app, string(in.ProjectID))
+			return a.Lists(ctx, app, p)
 		})
 
 	add(s, getAPI, "fc_tasks", "Tasks of a project, in the order shown in Freedcamp (by list, top of a list first; subtasks follow their parent). Short rows without description; use fc_task_get for the full task.", readOnly,
 		func(ctx context.Context, a API, in tasksIn) (any, error) {
+			p, err := cfg.project(in.ProjectID)
+			if err != nil {
+				return nil, err
+			}
 			return a.FindTasks(ctx, fc.TaskFilter{
-				ProjectID: string(in.ProjectID), Status: in.Status, AssignedTo: string(in.AssignedTo),
+				ProjectID: p, Status: in.Status, AssignedTo: string(in.AssignedTo),
 				ListID: string(in.ListID), MilestoneID: string(in.MilestoneID), Query: in.Query, Limit: in.Limit,
 			})
 		})
@@ -259,7 +288,11 @@ func register(s *mcp.Server, getAPI func() (API, error)) {
 
 	add(s, getAPI, "fc_milestones", "Milestones of a project. The Milestones app must be enabled on the project in the web UI.", readOnly,
 		func(ctx context.Context, a API, in projectIn) (any, error) {
-			return a.Milestones(ctx, string(in.ProjectID))
+			p, err := cfg.project(in.ProjectID)
+			if err != nil {
+				return nil, err
+			}
+			return a.Milestones(ctx, p)
 		})
 
 	add(s, getAPI, "fc_users", "Users visible to this account, or the members of one project.", readOnly,
@@ -270,11 +303,15 @@ func register(s *mcp.Server, getAPI func() (API, error)) {
 	// didn't save is an error instead. Bulk tools stop after a rate limit
 	// and return the remaining rows as "not attempted".
 
-	add(s, getAPI, "fc_task_create", "Create a task. project_id is always explicit, there is no default project.", additive,
+	add(s, getAPI, "fc_task_create", "Create a task.", additive,
 		func(ctx context.Context, a API, in taskCreateIn) (any, error) {
-			return a.CreateTask(ctx, string(in.ProjectID), fc.TaskFields{
+			p, err := cfg.project(in.ProjectID)
+			if err != nil {
+				return nil, err
+			}
+			return a.CreateTask(ctx, p, fc.TaskFields{
 				Title: &in.Title, ListID: nonEmpty(in.ListID), Description: nonEmpty(in.Description),
-				DueDate: nonEmpty(in.DueDate), Priority: in.Priority, AssignedTo: nonEmpty(in.AssignedTo),
+				DueDate: nonEmpty(in.DueDate), StartDate: nonEmpty(in.StartDate), Priority: in.Priority, AssignedTo: nonEmpty(in.AssignedTo),
 				ParentID: nonEmpty(in.ParentID), MilestoneID: nonEmpty(in.MilestoneID),
 			})
 		})
@@ -282,7 +319,7 @@ func register(s *mcp.Server, getAPI func() (API, error)) {
 	add(s, getAPI, "fc_task_update", "Edit a task, set its status or assignee, and return it as saved. Fails if status or assigned_to didn't save.", idempotent,
 		func(ctx context.Context, a API, in taskUpdateIn) (any, error) {
 			return a.UpdateTask(ctx, string(in.TaskID), fc.TaskFields{
-				Title: in.Title, Description: in.Description, DueDate: in.DueDate,
+				Title: in.Title, Description: in.Description, DueDate: in.DueDate, StartDate: in.StartDate,
 				Priority: in.Priority, ListID: sp(in.ListID), MilestoneID: sp(in.MilestoneID),
 				Status: in.Status, AssignedTo: sp(in.AssignedTo),
 			})
@@ -293,15 +330,19 @@ func register(s *mcp.Server, getAPI func() (API, error)) {
 
 	add(s, getAPI, "fc_tasks_create_bulk", fmt.Sprintf("Create up to %d tasks in one call. Returns one result per row (created or error). Stops after a rate limit; the remaining rows come back \"not attempted\", so you know where to resume.", fc.MaxBulkRows), additive,
 		func(ctx context.Context, a API, in bulkCreateIn) (any, error) {
+			p, err := cfg.project(in.ProjectID)
+			if err != nil {
+				return nil, err
+			}
 			rows := make([]fc.NewTask, 0, len(in.Tasks))
 			for _, t := range in.Tasks {
 				rows = append(rows, fc.NewTask{Title: t.Title, Fields: fc.TaskFields{
 					ListID: nonEmpty(t.ListID), Description: nonEmpty(t.Description), DueDate: nonEmpty(t.DueDate),
-					Priority: t.Priority, AssignedTo: nonEmpty(t.AssignedTo), ParentID: nonEmpty(t.ParentID),
+					StartDate: nonEmpty(t.StartDate), Priority: t.Priority, AssignedTo: nonEmpty(t.AssignedTo), ParentID: nonEmpty(t.ParentID),
 					MilestoneID: nonEmpty(t.MilestoneID),
 				}})
 			}
-			return a.CreateTasks(ctx, string(in.ProjectID), rows)
+			return a.CreateTasks(ctx, p, rows)
 		})
 
 	add(s, getAPI, "fc_tasks_update_bulk", fmt.Sprintf("Edit up to %d tasks in one call; each row has its task_id, at most one row per task. Returns one result per row with the task as saved.", fc.MaxBulkRows), overwrite,
@@ -309,7 +350,7 @@ func register(s *mcp.Server, getAPI func() (API, error)) {
 			rows := make([]fc.TaskUpdate, 0, len(in.Updates))
 			for _, u := range in.Updates {
 				rows = append(rows, fc.TaskUpdate{TaskID: string(u.TaskID), Fields: fc.TaskFields{
-					Title: u.Title, Description: u.Description, DueDate: u.DueDate, Priority: u.Priority,
+					Title: u.Title, Description: u.Description, DueDate: u.DueDate, StartDate: u.StartDate, Priority: u.Priority,
 					ListID: sp(u.ListID), MilestoneID: sp(u.MilestoneID), Status: u.Status, AssignedTo: sp(u.AssignedTo),
 				}})
 			}
@@ -318,7 +359,11 @@ func register(s *mcp.Server, getAPI func() (API, error)) {
 
 	add(s, getAPI, "fc_list_create", "Create a task list in a project.", additive,
 		func(ctx context.Context, a API, in listCreateIn) (any, error) {
-			return a.CreateList(ctx, string(in.ProjectID), in.Title)
+			p, err := cfg.project(in.ProjectID)
+			if err != nil {
+				return nil, err
+			}
+			return a.CreateList(ctx, p, in.Title)
 		})
 
 	add(s, getAPI, "fc_list_archive", "Archive a task list.", idempotent,
@@ -328,14 +373,22 @@ func register(s *mcp.Server, getAPI func() (API, error)) {
 
 	add(s, getAPI, "fc_milestone_create", "Create a milestone.", additive,
 		func(ctx context.Context, a API, in milestoneCreateIn) (any, error) {
-			return a.CreateMilestone(ctx, string(in.ProjectID), fc.MilestoneFields{
+			p, err := cfg.project(in.ProjectID)
+			if err != nil {
+				return nil, err
+			}
+			return a.CreateMilestone(ctx, p, fc.MilestoneFields{
 				Title: &in.Title, DueDate: nonEmpty(in.DueDate), Priority: in.Priority, Description: nonEmpty(in.Description),
 			})
 		})
 
 	add(s, getAPI, "fc_milestone_update", "Edit a milestone.", idempotent,
 		func(ctx context.Context, a API, in milestoneUpdateIn) (any, error) {
-			return a.UpdateMilestone(ctx, string(in.MilestoneID), string(in.ProjectID), fc.MilestoneFields{
+			p, err := cfg.project(in.ProjectID)
+			if err != nil {
+				return nil, err
+			}
+			return a.UpdateMilestone(ctx, string(in.MilestoneID), p, fc.MilestoneFields{
 				Title: in.Title, DueDate: in.DueDate, Priority: in.Priority, Description: in.Description,
 			})
 		})
@@ -351,7 +404,7 @@ func register(s *mcp.Server, getAPI func() (API, error)) {
 		})
 
 	add(s, getAPI, "fc_project_archive", "Archive a project. Projects can't be deleted through the API.", idempotent,
-		func(ctx context.Context, a API, in projectIn) (any, error) {
+		func(ctx context.Context, a API, in archiveIn) (any, error) {
 			return a.ArchiveProject(ctx, string(in.ProjectID))
 		})
 
@@ -359,8 +412,12 @@ func register(s *mcp.Server, getAPI func() (API, error)) {
 
 	add(s, getAPI, "fc_discussions", "Discussions of a project with a short excerpt of each.", readOnly,
 		func(ctx context.Context, a API, in discussionsIn) (any, error) {
+			p, err := cfg.project(in.ProjectID)
+			if err != nil {
+				return nil, err
+			}
 			return a.Discussions(ctx, fc.DiscussionFilter{
-				ProjectID: string(in.ProjectID), TopicID: string(in.TopicID), Query: in.Query, Limit: in.Limit,
+				ProjectID: p, TopicID: string(in.TopicID), Query: in.Query, Limit: in.Limit,
 			})
 		})
 
@@ -371,6 +428,10 @@ func register(s *mcp.Server, getAPI func() (API, error)) {
 
 	add(s, getAPI, "fc_discussion_create", "Start a discussion. Pass topic_id or new_topic.", additive,
 		func(ctx context.Context, a API, in discussionCreateIn) (any, error) {
+			p, err := cfg.project(in.ProjectID)
+			if err != nil {
+				return nil, err
+			}
 			f := fc.DiscussionFields{
 				Title: &in.Title, Body: &in.Body, TopicID: nonEmpty(in.TopicID), NewTopic: nonEmpty(in.NewTopic),
 				Notify: ids(in.NotifyUserIDs),
@@ -378,7 +439,7 @@ func register(s *mcp.Server, getAPI func() (API, error)) {
 			if in.Pinned {
 				f.Pinned = &in.Pinned
 			}
-			return a.CreateDiscussion(ctx, string(in.ProjectID), f)
+			return a.CreateDiscussion(ctx, p, f)
 		})
 
 	add(s, getAPI, "fc_discussion_update", "Change a discussion's title, topic or pinned state.", idempotent,

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -17,10 +19,32 @@ import (
 // the nil embedded interface.
 type fakeAPI struct {
 	API
-	gotFilter fc.TaskFilter
-	gotFields fc.TaskFields
-	gotHTML   bool
-	calls     int
+	gotFilter  fc.TaskFilter
+	gotFields  fc.TaskFields
+	gotHTML    bool
+	gotProject string
+	gotRows    []fc.NewTask
+	calls      int
+}
+
+func (f *fakeAPI) Lists(_ context.Context, _ int, projectID string) ([]fc.List, error) {
+	f.calls++
+	f.gotProject = projectID
+	return []fc.List{}, nil
+}
+
+func (f *fakeAPI) CreateTask(_ context.Context, projectID string, fields fc.TaskFields) (fc.Task, error) {
+	f.calls++
+	f.gotProject = projectID
+	f.gotFields = fields
+	return fc.Task{ID: "1"}, nil
+}
+
+func (f *fakeAPI) CreateTasks(_ context.Context, projectID string, rows []fc.NewTask) (fc.BulkReport, error) {
+	f.calls++
+	f.gotProject = projectID
+	f.gotRows = rows
+	return fc.BulkReport{}, nil
 }
 
 func (f *fakeAPI) FindTasks(_ context.Context, filter fc.TaskFilter) (fc.TaskResult, error) {
@@ -46,9 +70,14 @@ func (f *fakeAPI) TaskGet(_ context.Context, id string, html bool) (fc.Task, err
 
 func connect(t *testing.T, getAPI func() (API, error)) *mcp.ClientSession {
 	t.Helper()
+	return connectCfg(t, Config{}, getAPI)
+}
+
+func connectCfg(t *testing.T, cfg Config, getAPI func() (API, error)) *mcp.ClientSession {
+	t.Helper()
 	ctx := context.Background()
 	st, ct := mcp.NewInMemoryTransports()
-	s := New("test", getAPI)
+	s := New("test", cfg, getAPI)
 	ss, err := s.Connect(ctx, st, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -74,8 +103,8 @@ var coreTools = map[string][]string{
 	"fc_task_get":          {"html", "task_id"},
 	"fc_milestones":        {"project_id"},
 	"fc_users":             {"project_id"},
-	"fc_task_create":       {"assigned_to", "description", "due_date", "list_id", "milestone_id", "parent_id", "priority", "project_id", "title"},
-	"fc_task_update":       {"assigned_to", "description", "due_date", "list_id", "milestone_id", "priority", "status", "task_id", "title"},
+	"fc_task_create":       {"assigned_to", "description", "due_date", "list_id", "milestone_id", "parent_id", "priority", "project_id", "start_date", "title"},
+	"fc_task_update":       {"assigned_to", "description", "due_date", "list_id", "milestone_id", "priority", "start_date", "status", "task_id", "title"},
 	"fc_task_delete":       {"task_id"},
 	"fc_tasks_create_bulk": {"project_id", "tasks"},
 	"fc_tasks_update_bulk": {"updates"},
@@ -148,6 +177,24 @@ func TestToolCatalogue(t *testing.T) {
 	if strings.Contains(mustJSON(byName["fc_task_update"].InputSchema), "null") {
 		t.Error("schemas should not carry null types")
 	}
+	// project_id falls back to the default project, except for archiving.
+	for _, name := range []string{"fc_lists", "fc_tasks", "fc_milestones", "fc_task_create", "fc_tasks_create_bulk",
+		"fc_list_create", "fc_milestone_create", "fc_milestone_update", "fc_discussions", "fc_discussion_create"} {
+		if slices.Contains(required(byName[name]), "project_id") {
+			t.Errorf("%s: project_id should be optional", name)
+		}
+	}
+	if !slices.Contains(required(byName["fc_project_archive"]), "project_id") {
+		t.Error("fc_project_archive: project_id must stay required")
+	}
+}
+
+func required(tool *mcp.Tool) []string {
+	var schema struct {
+		Required []string `json:"required"`
+	}
+	json.Unmarshal([]byte(mustJSON(tool.InputSchema)), &schema)
+	return schema.Required
 }
 
 func mustJSON(v any) string {
@@ -193,6 +240,15 @@ func TestCallPassesArguments(t *testing.T) {
 		t.Fatalf("fields = %+v", api.gotFields)
 	}
 
+	// Same for start_date.
+	_, err = cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "fc_task_update", Arguments: map[string]any{"task_id": "1", "start_date": ""}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if api.gotFields.StartDate == nil || *api.gotFields.StartDate != "" || api.gotFields.DueDate != nil {
+		t.Fatalf("fields = %+v", api.gotFields)
+	}
+
 	// html is off unless asked for.
 	for _, args := range []map[string]any{{"task_id": "1"}, {"task_id": "1", "html": true}} {
 		res, err = cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "fc_task_get", Arguments: args})
@@ -224,7 +280,7 @@ func TestUnknownArgumentIsRejected(t *testing.T) {
 		want string
 	}{
 		{"fc_task_update", map[string]any{"task_id": "1", "titel": "x"},
-			`unknown argument "titel" (valid: assigned_to, description, due_date, list_id, milestone_id, priority, status, task_id, title)`},
+			`unknown argument "titel" (valid: assigned_to, description, due_date, list_id, milestone_id, priority, start_date, status, task_id, title)`},
 		{"fc_tasks", map[string]any{"project_id": "5", "unknown": "x"}, `unknown argument "unknown"`},
 		{"fc_whoami", map[string]any{"x": 1}, `unknown argument "x" (valid: none)`},
 		{"fc_tasks_update_bulk", map[string]any{"updates": []any{map[string]any{"task_id": "1", "state": "completed"}}},
@@ -308,5 +364,97 @@ func TestMissingCredentials(t *testing.T) {
 	}
 	if !res.IsError || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "FREEDCAMP_API_KEY") {
 		t.Fatalf("res = %+v", res)
+	}
+}
+
+func TestStartDateReachesClient(t *testing.T) {
+	api := &fakeAPI{}
+	cs := connect(t, func() (API, error) { return api, nil })
+	call := func(name string, args map[string]any) {
+		t.Helper()
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil || res.IsError {
+			t.Fatalf("%s: %v %+v", name, err, res)
+		}
+	}
+	call("fc_task_create", map[string]any{"project_id": "5", "title": "a", "start_date": "2026-03-01"})
+	if f := api.gotFields; f.StartDate == nil || *f.StartDate != "2026-03-01" {
+		t.Fatalf("create fields = %+v", f)
+	}
+	call("fc_tasks_create_bulk", map[string]any{"project_id": "5", "tasks": []any{map[string]any{"title": "a", "start_date": "2026-03-02"}}})
+	if f := api.gotRows[0].Fields; f.StartDate == nil || *f.StartDate != "2026-03-02" {
+		t.Fatalf("bulk create fields = %+v", f)
+	}
+}
+
+func TestStartDateInBulkUpdate(t *testing.T) {
+	api := &bulkUpdateAPI{}
+	cs := connect(t, func() (API, error) { return api, nil })
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "fc_tasks_update_bulk", Arguments: map[string]any{
+		"updates": []any{map[string]any{"task_id": "1", "start_date": ""}},
+	}})
+	if err != nil || res.IsError {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if f := api.got[0].Fields; f.StartDate == nil || *f.StartDate != "" {
+		t.Fatalf("fields = %+v", f)
+	}
+}
+
+type bulkUpdateAPI struct {
+	API
+	got []fc.TaskUpdate
+}
+
+func (b *bulkUpdateAPI) UpdateTasks(_ context.Context, rows []fc.TaskUpdate) (fc.BulkReport, error) {
+	b.got = rows
+	return fc.BulkReport{}, nil
+}
+
+func TestDefaultProject(t *testing.T) {
+	calls := []struct {
+		tool string
+		args map[string]any
+	}{
+		{"fc_lists", map[string]any{}},
+		{"fc_task_create", map[string]any{"title": "a"}},
+		{"fc_tasks_create_bulk", map[string]any{"tasks": []any{map[string]any{"title": "a"}}}},
+	}
+	for _, c := range calls {
+		// Omitted: the default is used.
+		api := &fakeAPI{}
+		cs := connectCfg(t, Config{DefaultProject: "77"}, func() (API, error) { return api, nil })
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: c.tool, Arguments: c.args})
+		if err != nil || res.IsError {
+			t.Fatalf("%s: %v %+v", c.tool, err, res)
+		}
+		if api.gotProject != "77" {
+			t.Errorf("%s: project = %q, want the default", c.tool, api.gotProject)
+		}
+
+		// Explicit wins.
+		args := maps.Clone(c.args)
+		args["project_id"] = 5
+		if res, err = cs.CallTool(context.Background(), &mcp.CallToolParams{Name: c.tool, Arguments: args}); err != nil || res.IsError {
+			t.Fatalf("%s: %v %+v", c.tool, err, res)
+		}
+		if api.gotProject != "5" {
+			t.Errorf("%s: project = %q, want the explicit one", c.tool, api.gotProject)
+		}
+
+		// No default: a clear error and no API call.
+		api = &fakeAPI{}
+		cs = connect(t, func() (API, error) { return api, nil })
+		res, err = cs.CallTool(context.Background(), &mcp.CallToolParams{Name: c.tool, Arguments: c.args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg := res.Content[0].(*mcp.TextContent).Text
+		if !res.IsError || msg != "project_id is required (or set FREEDCAMP_DEFAULT_PROJECT)" {
+			t.Errorf("%s: res = %s", c.tool, msg)
+		}
+		if api.calls != 0 {
+			t.Errorf("%s: the API was called", c.tool)
+		}
 	}
 }

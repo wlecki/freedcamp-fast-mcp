@@ -107,31 +107,38 @@ func TestCreateTaskBodyAndWarnings(t *testing.T) {
 	f.json("POST tasks", ok(map[string]any{"tasks": []any{map[string]any{"id": "1528"}}}))
 	f.json("GET tasks/1528", fixture(t, "task_1528"))
 	task, err := f.client(t).CreateTask(ctx, "305", TaskFields{
-		Title: str("tngfng"), ListID: str("272"), DueDate: str("2026-12-31"), MilestoneID: str("318"), Priority: num(1),
+		Title: str("tngfng"), ListID: str("272"), DueDate: str("2026-12-31"), StartDate: str("2026-12-01"),
+		MilestoneID: str("318"), Priority: num(1),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	b := f.calls("POST tasks")[0].Body
-	if b["project_id"] != "305" || b["list_id"] != "272" || b["ms_id"] != "318" || b["due_date"] != "2026-12-31" {
+	if b["project_id"] != "305" || b["list_id"] != "272" || b["ms_id"] != "318" || b["due_date"] != "2026-12-31" ||
+		b["start_date"] != "2026-12-01" {
 		t.Fatalf("body = %v", b)
 	}
 	if _, ok := b["task_group_id"]; ok {
 		t.Fatal("task_group_id sent, the docs use list_id")
 	}
-	// The fixture has no due date and no milestone: both must be flagged.
+	// The fixture has no dates and no milestone: all must be flagged.
 	joined := strings.Join(task.Warnings, "\n")
-	if !strings.Contains(joined, "due_date") || !strings.Contains(joined, "milestone_id") || strings.Contains(joined, "title") {
+	if !strings.Contains(joined, "due_date") || !strings.Contains(joined, "start_date") || !strings.Contains(joined, "milestone_id") || strings.Contains(joined, "title") {
 		t.Fatalf("warnings = %v", task.Warnings)
 	}
 }
 
 func TestCreateTaskRejectsBadDate(t *testing.T) {
 	f := newFake(t)
-	_, err := f.client(t).CreateTask(ctx, "1", TaskFields{Title: str("x"), DueDate: str("31/12/2026")})
-	var v *ValidationError
-	if !errors.As(err, &v) {
-		t.Fatalf("err = %v", err)
+	for _, tf := range []TaskFields{
+		{Title: str("x"), DueDate: str("31/12/2026")},
+		{Title: str("x"), StartDate: str("2026-1-5")},
+	} {
+		_, err := f.client(t).CreateTask(ctx, "1", tf)
+		var v *ValidationError
+		if !errors.As(err, &v) {
+			t.Fatalf("err = %v", err)
+		}
 	}
 	if len(f.calls("POST tasks")) != 0 {
 		t.Fatal("nothing should be sent")

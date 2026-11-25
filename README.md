@@ -5,7 +5,7 @@ official one was too heavy for me, so I prototyped this one with an LLM. I use
 it myself and it does the job, so I'm sharing it.
 
 It's a single Go binary (about 10 MB) that talks MCP over stdio. 25 tools,
-about 11.7 KB of tool list, starts in a few milliseconds. Not affiliated with
+about 12.1 KB of tool list, starts in a few milliseconds. Not affiliated with
 Freedcamp.
 
 ## Install
@@ -65,6 +65,12 @@ Dates use the account's time zone, read once from the current user. To set
 it yourself, add `"FREEDCAMP_TIMEZONE": "Europe/Berlin"` (any IANA name) to
 `env`. If the lookup fails, dates use the host's zone until it works.
 
+To skip `project_id` most of the time, add
+`"FREEDCAMP_DEFAULT_PROJECT": "123"` to `env`. Tools called without
+`project_id` use it, and an explicit `project_id` always wins.
+`fc_users` and `fc_project_archive` never use it. The id isn't checked at
+startup, so a wrong one fails on the first call.
+
 ## Tools
 
 - **Read:** `fc_whoami`, `fc_projects`, `fc_groups`, `fc_lists`, `fc_tasks`,
@@ -79,6 +85,9 @@ it yourself, add `"FREEDCAMP_TIMEZONE": "Europe/Berlin"` (any IANA name) to
 
 Good to know:
 
+- Tasks have a `start_date` next to `due_date` (YYYY-MM-DD, empty clears
+  it). On plans without start dates Freedcamp drops it, and you get a
+  warning.
 - `fc_tasks` returns short rows (50 by default, 200 max). Use `fc_task_get`
   for the full task, and `html: true` if you want to edit the description
   without losing its formatting.
@@ -109,6 +118,7 @@ examples. Things the live run should confirm:
   in the docs)
 - a deleted task answers 404, and dates are stored as midnight in the
   account's time zone
+- `start_date` on tasks saves and clears like `due_date`
 
 ## Development
 

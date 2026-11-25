@@ -64,13 +64,13 @@ func TestDatesReadFarEastZone(t *testing.T) {
 	f := newFake(t)
 	f.json("GET users/current", currentUser("Pacific/Kiritimati"))
 	midnight := time.Date(2026, 1, 14, 10, 0, 0, 0, time.UTC).Unix()
-	f.json("GET tasks/1", ok(map[string]any{"tasks": []any{datedTask("1", midnight, 0)}}))
+	f.json("GET tasks/1", ok(map[string]any{"tasks": []any{datedTask("1", midnight, midnight)}}))
 	task, err := f.client(t).Task(ctx, "1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if deref(task.DueDate) != "2026-01-15" {
-		t.Fatalf("due %s", deref(task.DueDate))
+	if deref(task.DueDate) != "2026-01-15" || deref(task.StartDate) != "2026-01-15" {
+		t.Fatalf("due %s, start %s", deref(task.DueDate), deref(task.StartDate))
 	}
 }
 
@@ -144,6 +144,44 @@ func TestDueDateRoundTrip(t *testing.T) {
 	}
 	if deref(m.DueDate) != "2026-07-15" || len(m.Warnings) > 0 {
 		t.Fatalf("milestone due %s, warnings %v", deref(m.DueDate), m.Warnings)
+	}
+}
+
+// Like TestDueDateRoundTrip for the start date, then clearing it.
+func TestStartDateRoundTrip(t *testing.T) {
+	f := newFake(t)
+	f.json("GET users/current", currentUser("Europe/Berlin"))
+	var start atomic.Int64
+	f.on("POST tasks/1", func(r *recorded) (int, any) {
+		switch r.Body["start_date"] {
+		case "2026-07-15":
+			start.Store(berlinJul15)
+		case "":
+			start.Store(0)
+		}
+		return 200, ok(map[string]any{"tasks": []any{map[string]any{"id": "1"}}})
+	})
+	f.on("GET tasks/1", func(*recorded) (int, any) {
+		return 200, ok(map[string]any{"tasks": []any{datedTask("1", 0, start.Load())}})
+	})
+	c := f.client(t)
+
+	task, err := c.UpdateTask(ctx, "1", TaskFields{StartDate: str("2026-07-15")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deref(task.StartDate) != "2026-07-15" || len(task.Warnings) > 0 {
+		t.Fatalf("start %s, warnings %v", deref(task.StartDate), task.Warnings)
+	}
+	task, err = c.UpdateTask(ctx, "1", TaskFields{StartDate: str("")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.StartDate != nil || len(task.Warnings) > 0 {
+		t.Fatalf("start %s, warnings %v", deref(task.StartDate), task.Warnings)
+	}
+	if b := f.calls("POST tasks/1")[1].Body; b["start_date"] != "" {
+		t.Fatalf("clear body = %v", b)
 	}
 }
 
@@ -397,6 +435,9 @@ func TestZoneLookupOnceForManyDates(t *testing.T) {
 	}
 	if got := deref(res.Tasks[1].DueDate); got != "2026-07-15" {
 		t.Fatalf("due %s", got)
+	}
+	if got := deref(res.Tasks[0].StartDate); got != "2026-07-15" {
+		t.Fatalf("start %s", got)
 	}
 }
 
