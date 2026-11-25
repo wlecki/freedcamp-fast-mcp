@@ -31,7 +31,7 @@ type API interface {
 	Groups(ctx context.Context) ([]fc.Group, error)
 	Lists(ctx context.Context, app int, projectID string) ([]fc.List, error)
 	FindTasks(ctx context.Context, f fc.TaskFilter) (fc.TaskResult, error)
-	Task(ctx context.Context, taskID string) (fc.Task, error)
+	TaskGet(ctx context.Context, taskID string, html bool) (fc.Task, error)
 	Milestones(ctx context.Context, projectID string) ([]fc.Milestone, error)
 	Users(ctx context.Context, projectID string) ([]fc.User, error)
 

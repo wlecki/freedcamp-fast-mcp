@@ -2,6 +2,7 @@ package freedcamp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -94,9 +95,12 @@ type Task struct {
 	// Warnings lists fields that were sent but didn't stick, found by
 	// checking the task after a write.
 	Warnings []string `json:"warnings,omitempty"`
+	// DescriptionHTML is the description as Freedcamp stores it. Only
+	// TaskGet with html set fills it.
+	DescriptionHTML string `json:"description_html,omitempty"`
 }
 
-func (r rawTask) task() Task {
+func (r rawTask) task(date func(FlexInt) *string) Task {
 	t := Task{
 		ID:            string(r.ID),
 		Title:         r.Title,
@@ -107,8 +111,8 @@ func (r rawTask) task() Task {
 		ListID:        string(r.ListID),
 		ListName:      r.ListTitle,
 		AssignedToID:  assignee(r.AssignedToID),
-		DueDate:       tsToDate(r.DueTS),
-		StartDate:     tsToDate(r.StartTS),
+		DueDate:       date(r.DueTS),
+		StartDate:     date(r.StartTS),
 		MilestoneID:   assignee(r.MsID),
 		ParentID:      assignee(r.HParentID),
 		Priority:      int(r.Priority),
@@ -283,9 +287,10 @@ func (c *Client) findTasks(ctx context.Context, f TaskFilter, upTo int) ([]Task,
 
 	var out []Task
 	seen := 0
+	date := c.dater(ctx)
 	enough := func(raws []rawTask) bool {
 		for _, r := range raws[seen:] {
-			if t := r.task(); keep(t) {
+			if t := r.task(date); keep(t) {
 				out = append(out, t)
 			}
 		}
@@ -315,6 +320,13 @@ func containsInt(list []int, v int) bool {
 
 // Task returns one task with its comments.
 func (c *Client) Task(ctx context.Context, taskID string) (Task, error) {
+	return c.TaskGet(ctx, taskID, false)
+}
+
+// TaskGet is Task for the fc_task_get tool. With html set it also returns
+// the description's original HTML, so it can be edited and written back
+// without losing formatting.
+func (c *Client) TaskGet(ctx context.Context, taskID string, html bool) (Task, error) {
 	if taskID == "" {
 		return Task{}, invalid("task_id is required")
 	}
@@ -329,7 +341,10 @@ func (c *Client) Task(ctx context.Context, taskID string) (Task, error) {
 	if len(raws) == 0 {
 		return Task{}, &Error{Status: 404, Message: fmt.Sprintf("task %s not found", taskID)}
 	}
-	t := raws[0].task()
+	t := raws[0].task(c.dater(ctx))
+	if html {
+		t.DescriptionHTML = raws[0].Description
+	}
 	if t.Comments == nil {
 		t.Comments = []Comment{}
 	}
@@ -338,22 +353,27 @@ func (c *Client) Task(ctx context.Context, taskID string) (Task, error) {
 
 // taskIn returns the task with this id from a write response, if the
 // response has it in full. A response with only the id doesn't count.
-func taskIn(env *envelope, id string) (Task, bool) {
+func taskIn(env *envelope, id string, date func(FlexInt) *string) (Task, bool) {
 	raws, err := items[rawTask](env, "tasks")
 	if err != nil || len(raws) == 0 || string(raws[0].ID) != id || raws[0].Title == "" {
 		return Task{}, false
 	}
-	return raws[0].task(), true
+	return raws[0].task(date), true
 }
 
 // writtenTask returns the task after a write and lists the fields that
-// didn't stick. The docs say a write answers with the task like a GET, so
-// that answer is used when it has the task. Otherwise the task is read back.
+// didn't stick. The task is read back with a GET. With TrustWriteResponse
+// the write response is used instead when it has the task (the docs say it
+// answers like a GET).
 func (c *Client) writtenTask(ctx context.Context, env *envelope, id string, f TaskFields) (Task, error) {
-	t, ok := taskIn(env, id)
-	// ms_id is not in the single-task docs, so don't trust the write
-	// response for it: read the task back.
-	if !ok || f.MilestoneID != nil {
+	var t Task
+	ok := false
+	// ms_id is not in the single-task docs, so never trust the write
+	// response for it.
+	if c.trustWrites && f.MilestoneID == nil {
+		t, ok = taskIn(env, id, c.dater(ctx))
+	}
+	if !ok {
 		var err error
 		if t, err = c.Task(ctx, id); err != nil {
 			return Task{}, err
@@ -480,6 +500,37 @@ func (f TaskFields) mismatches(t Task) []string {
 	return w
 }
 
+// unverified is the warning for an item that was created but couldn't be
+// read back. check is the tool that shows the item.
+func unverified(err error, check string) string {
+	return "created but not verified, reading it back failed: " + err.Error() + "; check with " + check + " before retrying"
+}
+
+// mayExist adds a hint to a failed create when the request may still have
+// gone through: a timeout, a dropped connection or an answer we couldn't
+// read. Retrying without checking could make a duplicate.
+func mayExist(err error, what, check string) error {
+	var e *Error
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	case errors.As(err, &e) && e.Status == 0 && strings.HasPrefix(e.Message, "network error: "):
+	case errors.As(err, &e) && e.Status > 0 && e.Status < 400:
+	default:
+		return err
+	}
+	return fmt.Errorf("%w; the %s may have been created anyway, check with %s before retrying", err, what, check)
+}
+
+// noID is the error for a create that Freedcamp accepted but whose
+// response has no id we can read. err is the decoding error, if any.
+func noID(what, check string, err error) error {
+	msg := "Freedcamp accepted the " + what + " but returned no " + what + " id"
+	if err != nil {
+		msg += " (" + err.Error() + ")"
+	}
+	return &Error{Message: msg + "; check with " + check + " before retrying"}
+}
+
 // CreateTask creates a task and returns it as the API has it.
 //
 // If the task was created but reading it back failed, it is still a
@@ -509,20 +560,17 @@ func (c *Client) createTask(ctx context.Context, projectID string, f TaskFields)
 	body["project_id"] = projectID
 	env, err := c.post(ctx, "tasks", body)
 	if err != nil {
-		return Task{}, nil, err
+		return Task{}, nil, mayExist(err, "task", "fc_tasks")
 	}
 	created, err := items[rawTask](env, "tasks")
-	if err != nil {
-		return Task{}, nil, err
-	}
-	if len(created) == 0 || created[0].ID == "" {
-		return Task{}, nil, &Error{Message: "Freedcamp accepted the task but returned no task id"}
+	if err != nil || len(created) == 0 || created[0].ID == "" {
+		return Task{}, nil, noID("task", "fc_tasks", err)
 	}
 	id := string(created[0].ID)
 	t, readErr = c.writtenTask(ctx, env, id, f)
 	if readErr != nil {
 		t = Task{ID: id, Title: *f.Title, ProjectID: projectID,
-			Warnings: []string{"created, but reading it back failed: " + readErr.Error()}}
+			Warnings: []string{unverified(readErr, "fc_task_get")}}
 	}
 	return t, readErr, nil
 }
@@ -544,7 +592,7 @@ func (c *Client) UpdateTask(ctx context.Context, taskID string, f TaskFields) (T
 	}
 	t, err := c.writtenTask(ctx, env, taskID, f)
 	if err != nil {
-		return Task{}, fmt.Errorf("task %s was updated but reading it back failed: %w", taskID, err)
+		return Task{}, fmt.Errorf("task %s was updated but not verified, reading it back failed: %w", taskID, err)
 	}
 	if err := notSaved(t); err != nil {
 		return Task{}, err

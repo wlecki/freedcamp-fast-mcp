@@ -204,13 +204,14 @@ func (c *Client) discussion(ctx context.Context, r rawDiscussion) Discussion {
 }
 
 // writtenDiscussion returns the discussion after a write and lists the
-// fields that didn't stick. It uses the write response when that has the
-// discussion in full (the docs say it answers like a GET), else a GET.
+// fields that didn't stick. The discussion is read back with a GET. With
+// TrustWriteResponse the write response is used instead when it has the
+// discussion in full (the docs say it answers like a GET).
 func (c *Client) writtenDiscussion(ctx context.Context, env *envelope, id string, f DiscussionFields) (Discussion, error) {
 	raws, err := items[rawDiscussion](env, "discussions")
 	var d Discussion
 	// The project id is needed to look up the topic name.
-	if err == nil && len(raws) > 0 && string(raws[0].ID) == id && raws[0].Title != "" && raws[0].ProjectID != "" {
+	if c.trustWrites && err == nil && len(raws) > 0 && string(raws[0].ID) == id && raws[0].Title != "" && raws[0].ProjectID != "" {
 		d = c.discussion(ctx, raws[0])
 	} else if d, err = c.Discussion(ctx, id); err != nil {
 		return Discussion{}, err
@@ -293,21 +294,18 @@ func (c *Client) CreateDiscussion(ctx context.Context, projectID string, f Discu
 	}
 	env, err := c.post(ctx, "discussions", body)
 	if err != nil {
-		return Discussion{}, discussionAppHint(err, projectID)
+		return Discussion{}, mayExist(discussionAppHint(err, projectID), "discussion", "fc_discussions")
 	}
 	created, err := items[rawDiscussion](env, "discussions")
-	if err != nil {
-		return Discussion{}, err
-	}
-	if len(created) == 0 || created[0].ID == "" {
-		return Discussion{}, &Error{Message: "Freedcamp accepted the discussion but returned no id"}
+	if err != nil || len(created) == 0 || created[0].ID == "" {
+		return Discussion{}, noID("discussion", "fc_discussions", err)
 	}
 	id := string(created[0].ID)
 	d, err := c.writtenDiscussion(ctx, env, id, f)
 	if err != nil {
 		// It exists: an error would make a caller create it twice.
 		return Discussion{ID: id, Title: *f.Title, ProjectID: projectID, Comments: []Comment{},
-			Warnings: []string{"created, but reading it back failed: " + err.Error()}}, nil
+			Warnings: []string{unverified(err, "fc_discussion_get")}}, nil
 	}
 	return d, nil
 }
@@ -329,7 +327,7 @@ func (c *Client) UpdateDiscussion(ctx context.Context, id string, f DiscussionFi
 	}
 	d, err := c.writtenDiscussion(ctx, env, id, f)
 	if err != nil {
-		return Discussion{}, fmt.Errorf("discussion %s was updated but reading it back failed: %w", id, err)
+		return Discussion{}, fmt.Errorf("discussion %s was updated but not verified, reading it back failed: %w", id, err)
 	}
 	return d, nil
 }

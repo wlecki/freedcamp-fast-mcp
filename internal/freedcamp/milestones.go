@@ -37,12 +37,12 @@ type Milestone struct {
 	Warnings    []string `json:"warnings,omitempty"`
 }
 
-func (r rawMilestone) milestone() Milestone {
+func (r rawMilestone) milestone(date func(FlexInt) *string) Milestone {
 	return Milestone{
 		ID:          string(r.ID),
 		Title:       r.Title,
-		DueDate:     tsToDate(r.DueTS),
-		StartDate:   tsToDate(r.StartTS),
+		DueDate:     date(r.DueTS),
+		StartDate:   date(r.StartTS),
 		Description: r.Description,
 		Status:      int(r.Status),
 		StatusTitle: statusLabel(int(r.Status)),
@@ -72,8 +72,9 @@ func (c *Client) Milestones(ctx context.Context, projectID string) ([]Milestone,
 		return nil, milestoneAppHint(err, projectID)
 	}
 	out := make([]Milestone, 0, len(raws))
+	date := c.dater(ctx)
 	for _, r := range raws {
-		m := r.milestone()
+		m := r.milestone(date)
 		if m.ProjectID == "" {
 			m.ProjectID = projectID
 		}
@@ -95,17 +96,17 @@ func (c *Client) Milestone(ctx context.Context, id string) (Milestone, error) {
 	if len(raws) == 0 {
 		return Milestone{}, &Error{Status: 404, Message: fmt.Sprintf("milestone %s not found", id)}
 	}
-	return raws[0].milestone(), nil
+	return raws[0].milestone(c.dater(ctx)), nil
 }
 
 // writtenMilestone returns the milestone after a write and lists the
-// fields that didn't stick. It uses the write response when that has the
-// milestone in full (the docs say it answers like a GET), else a GET.
+// fields that didn't stick. The milestone is read back with a GET. With
+// TrustWriteResponse the write response is used instead when it has the
+// milestone in full (the docs say it answers like a GET).
 func (c *Client) writtenMilestone(ctx context.Context, env *envelope, id string, f MilestoneFields) (Milestone, error) {
-	raws, err := items[rawMilestone](env, "milestones")
 	var m Milestone
-	if err == nil && len(raws) > 0 && string(raws[0].ID) == id && raws[0].Title != "" {
-		m = raws[0].milestone()
+	if raws, err := items[rawMilestone](env, "milestones"); c.trustWrites && err == nil && len(raws) > 0 && string(raws[0].ID) == id && raws[0].Title != "" {
+		m = raws[0].milestone(c.dater(ctx))
 	} else if m, err = c.Milestone(ctx, id); err != nil {
 		return Milestone{}, err
 	}
@@ -188,21 +189,18 @@ func (c *Client) CreateMilestone(ctx context.Context, projectID string, f Milest
 	body["project_id"] = projectID
 	env, err := c.post(ctx, "milestones", body)
 	if err != nil {
-		return Milestone{}, milestoneAppHint(err, projectID)
+		return Milestone{}, mayExist(milestoneAppHint(err, projectID), "milestone", "fc_milestones")
 	}
 	created, err := items[rawMilestone](env, "milestones")
-	if err != nil {
-		return Milestone{}, err
-	}
-	if len(created) == 0 || created[0].ID == "" {
-		return Milestone{}, &Error{Message: "Freedcamp accepted the milestone but returned no id"}
+	if err != nil || len(created) == 0 || created[0].ID == "" {
+		return Milestone{}, noID("milestone", "fc_milestones", err)
 	}
 	id := string(created[0].ID)
 	m, err := c.writtenMilestone(ctx, env, id, f)
 	if err != nil {
 		// It exists: an error would make a caller create it twice.
 		return Milestone{ID: id, Title: *f.Title, ProjectID: projectID,
-			Warnings: []string{"created, but reading it back failed: " + err.Error()}}, nil
+			Warnings: []string{unverified(err, "fc_milestones")}}, nil
 	}
 	return m, nil
 }
@@ -235,7 +233,7 @@ func (c *Client) UpdateMilestone(ctx context.Context, milestoneID, projectID str
 	}
 	m, err := c.writtenMilestone(ctx, env, milestoneID, f)
 	if err != nil {
-		return Milestone{}, fmt.Errorf("milestone %s was updated but reading it back failed: %w", milestoneID, err)
+		return Milestone{}, fmt.Errorf("milestone %s was updated but not verified, reading it back failed: %w", milestoneID, err)
 	}
 	return m, nil
 }

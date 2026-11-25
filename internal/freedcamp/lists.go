@@ -53,9 +53,10 @@ func (c *Client) Lists(ctx context.Context, app int, projectID string) ([]List, 
 	return out, nil
 }
 
-// CreateList creates a task list and returns it as the API has it: from the
-// response when that has the list in full (the docs say it answers like a
-// GET), else from the project's lists.
+// CreateList creates a task list and returns it as the API has it, read
+// back from the project's lists. With TrustWriteResponse the response is
+// used instead when it has the list in full (the docs say it answers like a
+// GET).
 func (c *Client) CreateList(ctx context.Context, projectID, title string) (List, error) {
 	if projectID == "" {
 		return List{}, invalid("project_id is required")
@@ -65,16 +66,13 @@ func (c *Client) CreateList(ctx context.Context, projectID, title string) (List,
 	}
 	env, err := c.post(ctx, "lists/"+strconv.Itoa(AppTasks), map[string]any{"project_id": projectID, "title": title})
 	if err != nil {
-		return List{}, err
+		return List{}, mayExist(err, "list", "fc_lists")
 	}
 	created, err := items[rawList](env, "lists")
-	if err != nil {
-		return List{}, err
+	if err != nil || len(created) == 0 || created[0].ID == "" {
+		return List{}, noID("list", "fc_lists", err)
 	}
-	if len(created) == 0 || created[0].ID == "" {
-		return List{}, &Error{Message: "Freedcamp accepted the list but returned no list id"}
-	}
-	if created[0].Title != "" {
+	if c.trustWrites && created[0].Title != "" {
 		l := created[0].list()
 		if l.ProjectID == "" {
 			l.ProjectID = projectID
@@ -86,7 +84,7 @@ func (c *Client) CreateList(ctx context.Context, projectID, title string) (List,
 	id := string(created[0].ID)
 	all, err := c.Lists(ctx, AppTasks, projectID)
 	if err != nil {
-		return List{ID: id, Title: title, ProjectID: projectID, Warnings: []string{"created, but reading it back failed: " + err.Error()}}, nil
+		return List{ID: id, Title: title, ProjectID: projectID, Warnings: []string{unverified(err, "fc_lists")}}, nil
 	}
 	for _, l := range all {
 		if l.ID == id {

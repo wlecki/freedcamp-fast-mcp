@@ -41,17 +41,18 @@ func checkDate(field, v string) error {
 	return nil
 }
 
-// tsToDate turns a unix timestamp into YYYY-MM-DD in the local time zone.
-// Freedcamp stores dates as midnight in the user's time zone, so the local
-// zone of the machine running the server is the best guess we have.
-func tsToDate(ts FlexInt) *string {
+// tsToDate turns a unix timestamp into YYYY-MM-DD in loc. Use the account
+// zone (Client.dater), not the host's.
+func tsToDate(ts FlexInt, loc *time.Location) *string {
 	if ts <= 0 {
 		return nil
 	}
-	s := time.Unix(int64(ts), 0).In(time.Local).Format("2006-01-02")
+	s := time.Unix(int64(ts), 0).In(loc).Format("2006-01-02")
 	return &s
 }
 
+// tsToTime is for real instants (created, updated). The offset is in the
+// string, so the host zone is fine here.
 func tsToTime(ts FlexInt) *string {
 	if ts <= 0 {
 		return nil

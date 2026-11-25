@@ -215,24 +215,22 @@ func (c *Client) CreateProject(ctx context.Context, name, groupID, description s
 		"todo_view_type":      "default",
 	})
 	if err != nil {
-		return Project{}, err
+		return Project{}, mayExist(err, "project", "fc_projects")
 	}
 	created, err := projectsFrom(env)
-	if err != nil {
-		return Project{}, err
+	if err != nil || len(created) == 0 || created[0].ProjectID == "" {
+		return Project{}, noID("project", "fc_projects", err)
 	}
-	if len(created) == 0 || created[0].ProjectID == "" {
-		return Project{}, &Error{Message: "Freedcamp accepted the project but returned no project id"}
-	}
-	// Use the response when it has the project in full (the docs say it
-	// answers like a GET). It needs the group for the check below.
+	// Read it back, or with TrustWriteResponse use the response when it
+	// has the project in full (the docs say it answers like a GET). It
+	// needs the group for the check below.
 	p := created[0]
-	if p.Name == "" || p.GroupID == "" {
+	if !c.trustWrites || p.Name == "" || p.GroupID == "" {
 		id := p.ProjectID
 		if p, err = c.Project(ctx, id); err != nil {
 			// It exists: an error would make a caller create it twice.
 			return Project{ProjectID: id, Name: name, GroupID: groupID, Active: true, Description: description, Apps: []int{},
-				Warnings: []string{"created, but reading it back failed: " + err.Error()}}, nil
+				Warnings: []string{unverified(err, "fc_projects")}}, nil
 		}
 	}
 	if p.GroupID != "" && p.GroupID != groupID {
@@ -268,10 +266,11 @@ func (c *Client) ArchiveProject(ctx context.Context, projectID string) (ArchiveR
 	if err != nil {
 		return ArchiveResult{}, err
 	}
-	// Use the response when it has the project with f_active (the docs say
-	// it answers like a GET). Without f_active it can't tell.
+	// With TrustWriteResponse, use the response when it has the project
+	// with f_active (the docs say it answers like a GET). Without f_active
+	// it can't tell.
 	raws, err := items[rawProject](env, "projects")
-	if err == nil && len(raws) > 0 && string(raws[0].ProjectID) == projectID && raws[0].FActive != nil {
+	if c.trustWrites && err == nil && len(raws) > 0 && string(raws[0].ProjectID) == projectID && raws[0].FActive != nil {
 		if *raws[0].FActive {
 			return ArchiveResult{}, &Error{Message: fmt.Sprintf("Freedcamp accepted the request but project %s is still active", projectID)}
 		}
@@ -301,6 +300,7 @@ type rawUser struct {
 	LastName  string     `json:"last_name"`
 	FullName  string     `json:"full_name"`
 	Email     FlexString `json:"email"`
+	Timezone  FlexString `json:"timezone"`
 }
 
 func (r rawUser) user() User {

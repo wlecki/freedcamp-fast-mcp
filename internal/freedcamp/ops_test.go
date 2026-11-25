@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 var ctx = context.Background()
@@ -198,6 +197,7 @@ func TestDeleteTaskStillThereIsAnError(t *testing.T) {
 func TestCreateSubtaskWarnsWhenParentDidNotStick(t *testing.T) {
 	f := newFake(t)
 	f.json("POST tasks", fixture(t, "task_1528")) // h_parent_id is empty
+	f.json("GET tasks/1528", fixture(t, "task_1528"))
 	task, err := f.client(t).CreateTask(ctx, "305", TaskFields{Title: str("tngfng"), ParentID: str("1524")})
 	if err != nil {
 		t.Fatal(err)
@@ -212,9 +212,11 @@ func TestCreateSubtaskWarnsWhenParentDidNotStick(t *testing.T) {
 
 func TestCreateSubtaskParentMatches(t *testing.T) {
 	f := newFake(t)
-	f.json("POST tasks", ok(map[string]any{"tasks": []any{
+	sub := ok(map[string]any{"tasks": []any{
 		map[string]any{"id": "1525", "title": "sub", "h_parent_id": "1524", "list_id": "272"},
-	}}))
+	}})
+	f.json("POST tasks", sub)
+	f.json("GET tasks/1525", sub)
 	task, err := f.client(t).CreateTask(ctx, "305", TaskFields{Title: str("sub"), ParentID: str("1524")})
 	if err != nil || len(task.Warnings) != 0 || task.ParentID == nil || *task.ParentID != "1524" {
 		t.Fatalf("%+v %v", task, err)
@@ -224,6 +226,7 @@ func TestCreateSubtaskParentMatches(t *testing.T) {
 func TestBulkCreateWarnsWhenParentDidNotStick(t *testing.T) {
 	f := newFake(t)
 	f.json("POST tasks", fixture(t, "task_1528"))
+	f.json("GET tasks/1528", fixture(t, "task_1528"))
 	rep, err := f.client(t).CreateTasks(ctx, "305", []NewTask{{Title: "tngfng", Fields: TaskFields{ParentID: str("1524")}}})
 	if err != nil {
 		t.Fatal(err)
@@ -665,19 +668,5 @@ func TestBulkRejectsTooManyRows(t *testing.T) {
 	}
 	if len(f.requests) != 0 {
 		t.Errorf("sent %d requests", len(f.requests))
-	}
-}
-
-func TestTsToDateUsesLocalZone(t *testing.T) {
-	old := time.Local
-	defer func() { time.Local = old }()
-	time.Local = time.FixedZone("UTC+2", 2*3600)
-	// Midnight 2026-03-10 in UTC+2 is 22:00 the day before in UTC.
-	ts := time.Date(2026, 3, 10, 0, 0, 0, 0, time.Local).Unix()
-	if got := tsToDate(FlexInt(ts)); got == nil || *got != "2026-03-10" {
-		t.Fatalf("got %v", got)
-	}
-	if tsToDate(0) != nil || tsToDate(-3600) != nil {
-		t.Fatal("zero and negative timestamps mean no date")
 	}
 }

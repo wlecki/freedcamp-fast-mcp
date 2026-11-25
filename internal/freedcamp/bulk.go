@@ -294,8 +294,9 @@ func (c *Client) runBatch(ctx context.Context, updates []TaskUpdate, body map[st
 	}
 	errs, general := batchErrors(resp.Errors)
 	byID := map[string]Task{}
+	date := c.dater(ctx)
 	for _, r := range resp.Tasks {
-		byID[string(r.ID)] = r.task()
+		byID[string(r.ID)] = r.task(date)
 	}
 
 	var warn string

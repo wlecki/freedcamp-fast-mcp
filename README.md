@@ -6,7 +6,7 @@ stdio.
 
 ## Why Go
 
-It's one static binary (about 9.6 MB built with `-ldflags "-s -w"`) on the
+It's one static binary (about 10 MB built with `-ldflags "-s -w"`) on the
 official [MCP Go SDK](https://github.com/modelcontextprotocol/go-sdk). Nothing
 else to install, it starts in a few milliseconds and uses little memory. MCP clients
 start the server often, so this matters more than it looks.
@@ -63,6 +63,17 @@ what to set.
 }
 ```
 
+### Time zone for dates
+
+Freedcamp stores due and start dates as midnight in the account's time zone.
+The server reads that zone once from the current user (`/users/current`) and
+keeps it. To set it yourself, add `FREEDCAMP_TIMEZONE` with an IANA name, for
+example `"FREEDCAMP_TIMEZONE": "Europe/Berlin"`. An invalid name makes every
+tool call fail with an error that says so. If the account has no usable zone,
+or the lookup fails, dates use the host's zone and the server logs it to
+stderr (a failed lookup is retried on the next call). Zone data is built into
+the binary.
+
 ## Tools
 
 **Read:** `fc_whoami`, `fc_projects`, `fc_groups`, `fc_lists`, `fc_tasks`,
@@ -86,25 +97,31 @@ what to set.
   If the status or the assignee doesn't save, the call fails (in bulk, that
   row fails). Other fields that don't save only get a warning.
 - Descriptions, comments and discussions come back as plain text converted
-  from HTML. Writes still send HTML, so reading a description and writing it
-  back drops its formatting. A `<` that isn't part of a known HTML tag is
-  kept as text.
+  from HTML. Writes take HTML, so to edit a task description without losing
+  links, tables or images, call `fc_task_get` with `html: true`, edit the
+  `description_html` it returns, and send that to `fc_task_update`. Comments
+  and discussions have no HTML option. A `<` that isn't part of a known HTML
+  tag is kept as text.
 - Every write checks the result. The API returns `200 OK` for some writes
-  that change nothing, so the result gets a `warnings` list when a field
-  didn't stick. The docs say a write answers with the item like a GET does,
-  so that answer is used when it has the item, otherwise the item is read
-  back. Task writes that set a milestone and `fc_list_archive` always read
-  back, because `ms_id` and `f_archived` aren't in those docs.
+  that change nothing, so after each write the item is read back with a GET,
+  and the result gets a `warnings` list when a field didn't stick. The docs
+  say a write answers with the item like a GET does, but that hasn't been
+  checked on the live API. The client option `TrustWriteResponse` (off by
+  default) uses the write response instead when it has the item. Task writes
+  that set a milestone and `fc_list_archive` always read back.
 - If a create went through but reading it back failed, the tool still
-  returns the new id with a warning. Don't retry it, or you get a duplicate.
-  Same for comments and discussion replies.
+  returns the new id, with a warning that it's not verified. Check with the
+  get or list tool instead of retrying, or you get a duplicate. Same for
+  comments and discussion replies. If a create fails with a timeout or a
+  network error, the error says the item may exist anyway and which tool to
+  check.
 - `fc_task_delete` checks that the task is gone. Only a 404 counts as proof.
   If the check fails for another reason, the result says `deleted: true`
   with a warning to check with `fc_task_get` before retrying.
 - Bulk tools take at most 40 rows per call, and `fc_tasks_update_bulk` takes
-  one row per task. At one request a second, a
-  bigger call can outlast the client's timeout, and rerunning it would
-  duplicate the rows that already went through.
+  one row per task. Bulk create costs two requests per row (the POST and the
+  GET), and at one request a second a bigger call can outlast the client's
+  timeout. Rerunning it would duplicate the rows that already went through.
 - Bulk tools don't stop at the first error. You get one result per row, so
   you know where to resume. After a 429 that survives the retries, the
   remaining rows aren't sent and come back as `not attempted`. A general
@@ -113,7 +130,7 @@ what to set.
   bulk rows. A typo in one bulk row fails the whole call.
 - Tools have MCP annotations (`readOnlyHint`, `destructiveHint`), so clients
   can auto-approve reads. No `outputSchema` and no `additionalProperties`,
-  to keep the tool list small (25 tools, about 11.6 KB).
+  to keep the tool list small (25 tools, about 11.7 KB).
 
 ### Discussions
 
@@ -149,17 +166,21 @@ API:
 - The 1 s limiter interval and the 429 backoff are guesses. The 60 per
   minute figure is the official MCP server's limit, not a documented API
   limit.
-- Writes use the item in the POST response instead of reading it back,
-  because the docs say the response matches a GET. If the live API answers
-  with less (only the id), the client falls back to a GET. If it echoes the
-  request instead of the stored item, a write that didn't stick would go
-  unnoticed.
+- Writes are read back with a GET by default. The e2e write suite logs how
+  each POST response differs from that GET ("write response check" in `-v`
+  output), so a live run shows if `TrustWriteResponse` is safe to turn on.
+  `fc_tasks_update_bulk` still uses the `/tasks/batch` response.
 - Task milestone is sent as `ms_id`. Only the batch edit docs list it.
 - `fc_list_archive` sends `f_archived: 1`, which isn't documented. The tool
   reads the lists back and fails if the list is still active.
-- A deleted task is expected to answer 404, and a new subtask's write
-  response is expected to carry its parent. If not, deletes and subtask
+- A deleted task is expected to answer 404, and a new subtask read
+  back with a GET is expected to carry its parent. If not, deletes and subtask
   creates get false warnings.
+- Due and start dates being stored as midnight in the account's time zone
+  comes from the doc examples. The e2e write suite checks it.
+- The user `timezone` field is assumed to be an IANA name, as in the docs.
+  It's not known if a date set by a teammate in another zone is stored at
+  their midnight or the account owner's.
 - `assigned_to: 0` is filtered locally, since the docs don't say the server
   filter accepts `0`.
 - The GoReleaser config hasn't been run.

@@ -51,6 +51,7 @@ func main() {
 			APISecret: creds.APISecret,
 			BaseURL:   os.Getenv("FREEDCAMP_BASE_URL"),
 			UserAgent: "freedcamp-mcp/" + version,
+			TimeZone:  os.Getenv("FREEDCAMP_TIMEZONE"),
 		})
 		if err != nil {
 			return nil, err

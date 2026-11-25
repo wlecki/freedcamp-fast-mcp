@@ -42,6 +42,11 @@ type taskIn struct {
 	TaskID id `json:"task_id"`
 }
 
+type taskGetIn struct {
+	TaskID id   `json:"task_id"`
+	HTML   bool `json:"html,omitempty" jsonschema:"also return description_html, the raw HTML for edits"`
+}
+
 type usersIn struct {
 	ProjectID id `json:"project_id,omitempty" jsonschema:"only members of this project"`
 }
@@ -61,7 +66,7 @@ type taskCreateIn struct {
 type taskUpdateIn struct {
 	TaskID      id      `json:"task_id"`
 	Title       *string `json:"title,omitempty"`
-	Description *string `json:"description,omitempty" jsonschema:"HTML, replaces the whole description. fc_task_get returns it as plain text, so writing that back loses formatting"`
+	Description *string `json:"description,omitempty" jsonschema:"HTML, replaces the whole description. To keep formatting, edit description_html from fc_task_get with html=true"`
 	DueDate     *string `json:"due_date,omitempty" jsonschema:"YYYY-MM-DD, or empty to clear"`
 	Priority    *int    `json:"priority,omitempty" jsonschema:"0 none, 1 low, 2 medium, 3 high"`
 	ListID      *id     `json:"list_id,omitempty"`
@@ -248,7 +253,9 @@ func register(s *mcp.Server, getAPI func() (API, error)) {
 		})
 
 	add(s, getAPI, "fc_task_get", "One task with its comments.", readOnly,
-		func(ctx context.Context, a API, in taskIn) (any, error) { return a.Task(ctx, string(in.TaskID)) })
+		func(ctx context.Context, a API, in taskGetIn) (any, error) {
+			return a.TaskGet(ctx, string(in.TaskID), in.HTML)
+		})
 
 	add(s, getAPI, "fc_milestones", "Milestones of a project. The Milestones app must be enabled on the project in the web UI.", readOnly,
 		func(ctx context.Context, a API, in projectIn) (any, error) {

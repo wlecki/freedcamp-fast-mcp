@@ -78,6 +78,17 @@ type Config struct {
 
 	// Now overrides time.Now, for tests.
 	Now func() time.Time
+
+	// TrustWriteResponse uses the item in a write's response, when it has
+	// it in full, instead of reading the item back with a GET. Off by
+	// default: nobody has checked yet that the live API answers with the
+	// stored item and not an echo of the request.
+	TrustWriteResponse bool
+
+	// TimeZone is the IANA name (like Europe/Berlin) of the zone that due
+	// and start dates are stored in. Empty means the current user's zone
+	// from /users/current.
+	TimeZone string
 }
 
 // Client sends signed requests to the Freedcamp API. It is safe for
@@ -91,6 +102,8 @@ type Client struct {
 	backoff     []time.Duration
 	now         func() time.Time
 	lim         *limiter
+	trustWrites bool
+	zone        *zoneCache // shared by copies of the client
 }
 
 // New returns a client. It fails if the key or the secret is missing: only
@@ -108,6 +121,16 @@ func New(cfg Config) (*Client, error) {
 		http:    cfg.HTTPClient,
 		backoff: cfg.Backoff,
 		now:     cfg.Now,
+
+		trustWrites: cfg.TrustWriteResponse,
+		zone:        &zoneCache{},
+	}
+	if cfg.TimeZone != "" {
+		loc, err := time.LoadLocation(cfg.TimeZone)
+		if err != nil {
+			return nil, fmt.Errorf("freedcamp: time zone %q is not a valid IANA name like Europe/Berlin: %v", cfg.TimeZone, err)
+		}
+		c.zone.loc = loc
 	}
 	if c.base == "" {
 		c.base = DefaultBaseURL

@@ -19,6 +19,7 @@ type fakeAPI struct {
 	API
 	gotFilter fc.TaskFilter
 	gotFields fc.TaskFields
+	gotHTML   bool
 	calls     int
 }
 
@@ -34,8 +35,13 @@ func (f *fakeAPI) UpdateTask(_ context.Context, id string, fields fc.TaskFields)
 	return fc.Task{ID: id}, nil
 }
 
-func (f *fakeAPI) Task(context.Context, string) (fc.Task, error) {
-	return fc.Task{}, errors.New("HTTP 404: task 9 not found")
+func (f *fakeAPI) TaskGet(_ context.Context, id string, html bool) (fc.Task, error) {
+	f.calls++
+	f.gotHTML = html
+	if id == "9" {
+		return fc.Task{}, errors.New("HTTP 404: task 9 not found")
+	}
+	return fc.Task{ID: id}, nil
 }
 
 func connect(t *testing.T, getAPI func() (API, error)) *mcp.ClientSession {
@@ -65,7 +71,7 @@ var coreTools = map[string][]string{
 	"fc_groups":            {},
 	"fc_lists":             {"project_id"},
 	"fc_tasks":             {"assigned_to", "limit", "list_id", "milestone_id", "project_id", "query", "status"},
-	"fc_task_get":          {"task_id"},
+	"fc_task_get":          {"html", "task_id"},
 	"fc_milestones":        {"project_id"},
 	"fc_users":             {"project_id"},
 	"fc_task_create":       {"assigned_to", "description", "due_date", "list_id", "milestone_id", "parent_id", "priority", "project_id", "title"},
@@ -185,6 +191,17 @@ func TestCallPassesArguments(t *testing.T) {
 	}
 	if api.gotFields.DueDate == nil || *api.gotFields.DueDate != "" || api.gotFields.Title != nil {
 		t.Fatalf("fields = %+v", api.gotFields)
+	}
+
+	// html is off unless asked for.
+	for _, args := range []map[string]any{{"task_id": "1"}, {"task_id": "1", "html": true}} {
+		res, err = cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "fc_task_get", Arguments: args})
+		if err != nil || res.IsError {
+			t.Fatalf("task_get: %v %+v", err, res)
+		}
+		if api.gotHTML != (args["html"] == true) {
+			t.Fatalf("args %v: html = %v", args, api.gotHTML)
+		}
 	}
 
 	// Status and assignee go through fc_task_update; 0 unassigns.
