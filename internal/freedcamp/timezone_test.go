@@ -1,6 +1,8 @@
 package freedcamp
 
 import (
+	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -168,6 +170,20 @@ func TestInvalidTimeZone(t *testing.T) {
 	}
 }
 
+// logLines collects the zone cache's log lines.
+func logLines(c *Client) *[]string {
+	var mu sync.Mutex
+	var lines []string
+	c.zone.logf = func(format string, args ...any) {
+		mu.Lock()
+		lines = append(lines, fmt.Sprintf(format, args...))
+		mu.Unlock()
+	}
+	return &lines
+}
+
+// A failed lookup is one request, then the host zone is used without
+// asking again until the retry time.
 func TestZoneLookupFailureFallsBackAndRetries(t *testing.T) {
 	f := newFake(t)
 	var failing atomic.Bool
@@ -180,33 +196,150 @@ func TestZoneLookupFailureFallsBackAndRetries(t *testing.T) {
 	})
 	f.json("GET tasks/1", ok(map[string]any{"tasks": []any{datedTask("1", berlinJan15, berlinJul15)}}))
 	c := f.client(t)
-
-	task, err := c.Task(ctx, "1")
-	if err != nil {
-		t.Fatalf("a failed zone lookup must not fail the call: %v", err)
-	}
+	logs := logLines(c)
+	lookups := func() int { return len(f.calls("GET users/current")) }
 	host := time.Unix(berlinJan15, 0).In(time.Local).Format("2006-01-02")
-	if deref(task.DueDate) != host {
-		t.Fatalf("fallback due %s, want host day %s", deref(task.DueDate), host)
+
+	for range 3 {
+		task, err := c.Task(ctx, "1")
+		if err != nil {
+			t.Fatalf("a failed zone lookup must not fail the call: %v", err)
+		}
+		if deref(task.DueDate) != host {
+			t.Fatalf("fallback due %s, want host day %s", deref(task.DueDate), host)
+		}
 	}
-	failed := len(f.calls("GET users/current"))
-	// One lookup per call, not one per date.
-	if failed != 3 { // first try plus two retries from the fake's backoff
-		t.Fatalf("%d lookups for one call", failed)
+	if n := lookups(); n != 1 {
+		t.Fatalf("%d lookups for 3 calls in one retry window, want 1", n)
+	}
+
+	// Still failing when the window ends: one more request, no new log.
+	c.zone.retryAt = time.Time{}
+	c.Task(ctx, "1")
+	if n := lookups(); n != 2 {
+		t.Fatalf("%d lookups after the window, want 2", n)
 	}
 
 	failing.Store(false)
+	c.zone.retryAt = time.Time{}
 	for range 3 {
-		task, err = c.Task(ctx, "1")
+		task, err := c.Task(ctx, "1")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if deref(task.DueDate) != "2026-01-15" {
-			t.Fatalf("after retry due %s", deref(task.DueDate))
+			t.Fatalf("after recovery due %s", deref(task.DueDate))
 		}
 	}
-	if n := len(f.calls("GET users/current")) - failed; n != 1 {
-		t.Fatalf("%d lookups after the API came back, want 1", n)
+	if n := lookups(); n != 3 {
+		t.Fatalf("%d lookups after the API came back, want 3", n)
+	}
+	if len(*logs) != 2 || !strings.Contains((*logs)[0], "can't read the account time zone") ||
+		!strings.Contains((*logs)[1], "after earlier failures") {
+		t.Fatalf("logs = %q", *logs)
+	}
+}
+
+// Parallel callers during a failing lookup share one request per window.
+func TestZoneLookupFailingParallelOneRequest(t *testing.T) {
+	f := newFake(t)
+	f.on("GET users/current", func(*recorded) (int, any) {
+		return 500, `{"http_code":500,"msg":"down","error_id":0,"data":{}}`
+	})
+	f.json("GET tasks/1", ok(map[string]any{"tasks": []any{datedTask("1", berlinJan15, 0)}}))
+	c := f.client(t)
+	logLines(c)
+	for window := 1; window <= 2; window++ {
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				if _, err := c.Task(ctx, "1"); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		if n := len(f.calls("GET users/current")); n != window {
+			t.Fatalf("window %d: %d lookups, want %d", window, n, window)
+		}
+		c.zone.retryAt = time.Time{}
+	}
+}
+
+// The lookup is a single attempt: a 5xx is not retried and doesn't pause
+// the limiter, and a 429 doesn't block other calls.
+func TestZoneLookupSingleAttempt(t *testing.T) {
+	for _, status := range []int{503, 429} {
+		f := newFake(t)
+		f.on("GET users/current", func(*recorded) (int, any) {
+			return status, fmt.Sprintf(`{"http_code":%d,"msg":"no","error_id":0,"data":{}}`, status)
+		})
+		f.json("GET tasks/1", ok(map[string]any{"tasks": []any{datedTask("1", berlinJan15, 0)}}))
+		c, err := New(Config{APIKey: "k", APISecret: "s", BaseURL: f.srv.URL + "/api/v1",
+			MinInterval: time.Millisecond, Backoff: []time.Duration{10 * time.Second, 10 * time.Second}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		logLines(c)
+		start := time.Now()
+		for range 2 {
+			if _, err := c.Task(ctx, "1"); err != nil {
+				t.Fatalf("%d: %v", status, err)
+			}
+		}
+		if d := time.Since(start); d > 2*time.Second {
+			t.Fatalf("%d: two calls took %v, the lookup waited on a backoff", status, d)
+		}
+		if n := len(f.calls("GET users/current")); n != 1 {
+			t.Fatalf("%d: %d lookups, want 1", status, n)
+		}
+		if n := len(f.calls("GET tasks/1")); n != 2 {
+			t.Fatalf("%d: %d task reads, want 2", status, n)
+		}
+	}
+}
+
+// A caller waiting for another caller's lookup returns when its context
+// ends. A cancelled lookup starts no retry window and logs nothing.
+func TestZoneLockWaitHonoursContext(t *testing.T) {
+	f := newFake(t)
+	arrived := make(chan struct{})
+	release := make(chan struct{})
+	var first sync.Once
+	f.on("GET users/current", func(*recorded) (int, any) {
+		first.Do(func() { close(arrived) })
+		<-release
+		return 200, currentUser("Europe/Berlin")
+	})
+	c := f.client(t)
+	logs := logLines(c)
+
+	holder, cancelHolder := context.WithCancel(ctx)
+	done := make(chan *time.Location)
+	go func() { done <- c.dateZone(holder) }()
+	<-arrived
+
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	loc := c.dateZone(short)
+	waited := time.Since(start)
+	if loc != time.Local || waited > 500*time.Millisecond {
+		t.Fatalf("waiter got %v after %v", loc, waited)
+	}
+	t.Logf("cancelled waiter returned after %v", waited)
+
+	cancelHolder()
+	if loc := <-done; loc != time.Local {
+		t.Fatalf("cancelled holder got %v", loc)
+	}
+	close(release)
+	if !c.zone.retryAt.IsZero() || len(*logs) != 0 {
+		t.Fatalf("cancelled lookup: retryAt %v, logs %q", c.zone.retryAt, *logs)
+	}
+	// The next caller asks again at once.
+	if loc := c.dateZone(ctx); loc.String() != "Europe/Berlin" {
+		t.Fatalf("next caller got %v", loc)
 	}
 }
 

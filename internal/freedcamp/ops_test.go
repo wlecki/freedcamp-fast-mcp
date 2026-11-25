@@ -226,7 +226,7 @@ func TestCreateSubtaskParentMatches(t *testing.T) {
 func TestBulkCreateWarnsWhenParentDidNotStick(t *testing.T) {
 	f := newFake(t)
 	f.json("POST tasks", fixture(t, "task_1528"))
-	f.json("GET tasks/1528", fixture(t, "task_1528"))
+	f.json("GET tasks", fixture(t, "task_1528"))
 	rep, err := f.client(t).CreateTasks(ctx, "305", []NewTask{{Title: "tngfng", Fields: TaskFields{ParentID: str("1524")}}})
 	if err != nil {
 		t.Fatal(err)
@@ -504,7 +504,7 @@ func TestBulkCreateKeepsGoing(t *testing.T) {
 		}
 		return 200, ok(map[string]any{"tasks": []any{map[string]any{"id": "1528"}}})
 	})
-	f.json("GET tasks/1528", fixture(t, "task_1528"))
+	f.json("GET tasks", fixture(t, "task_1528"))
 	rep, err := f.client(t).CreateTasks(ctx, "305", []NewTask{{Title: "tngfng"}, {Title: ""}, {Title: "boom"}, {Title: "tngfng"}})
 	if err != nil {
 		t.Fatal(err)

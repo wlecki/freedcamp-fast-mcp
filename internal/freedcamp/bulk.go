@@ -3,7 +3,9 @@ package freedcamp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,7 +18,9 @@ import (
 
 // MaxBulkRows caps the rows of one bulk call. At about one request per
 // second a bigger call can outlast the MCP client's timeout, and a rerun
-// would create the same tasks again.
+// would create the same tasks again. Bulk create sends one POST per row and
+// then at most one GET per row to check them (see checkCreated), so 40 rows
+// take 41 to 80 requests, about 40 to 80 s.
 const MaxBulkRows = 40
 
 func checkBulkSize(n int, what string) error {
@@ -87,6 +91,8 @@ func (c *Client) CreateTasks(ctx context.Context, projectID string, tasks []NewT
 		return BulkReport{}, err
 	}
 	rep := BulkReport{Requested: len(tasks)}
+	pending := map[string][]int{} // created task id to its rows
+	sent := make([]TaskFields, len(tasks))
 	var rl *Error
 	for i, spec := range tasks {
 		if ctx.Err() != nil {
@@ -104,19 +110,119 @@ func (c *Client) CreateTasks(ctx context.Context, projectID string, tasks []NewT
 		f := spec.Fields
 		title := spec.Title
 		f.Title = &title
-		t, readErr, err := c.createTask(ctx, projectID, f)
+		id, env, err := c.postTask(ctx, projectID, f)
 		if err != nil {
 			rl = rateLimited(err)
 			rep.Results = append(rep.Results, BulkRow{Index: i, Status: "error", Title: spec.Title, Error: err.Error()})
 			continue
 		}
-		// Created even if the read-back failed (the task has a warning
-		// then), but a 429 there still stops the run.
-		rl = rateLimited(readErr)
-		rep.Results = append(rep.Results, BulkRow{Index: i, Status: "created", TaskID: t.ID, Task: &t})
+		row := BulkRow{Index: i, Status: "created", TaskID: id}
+		if t, ok := c.fromResponse(ctx, env, id, f); ok {
+			t.Warnings = f.mismatches(t)
+			row.Task = &t
+		} else {
+			pending[id] = append(pending[id], i)
+		}
+		sent[i] = f
+		rep.Results = append(rep.Results, row)
 	}
+	// Also after a 429: the limiter then fails the read without sending
+	// it, and the rows get the unverified warning.
+	c.checkCreated(ctx, projectID, pending, sent, rep.Results)
 	rep.count("created")
 	return rep, nil
+}
+
+// listPagesMax caps the pages of the task list read in checkCreated.
+const listPagesMax = 3
+
+// checkCreated checks the created rows in pending (task id to row indexes)
+// against what was sent. It sends at most one GET per pending task, so a
+// row never costs more than the POST and one read, however big the project.
+//
+// It first reads the project's tasks created since two days ago, up to
+// listPagesMax pages and never more pages than tasks. Tasks still missing
+// are read one by one with what's left of the budget.
+// If the server ignores the date filter the pages hold older tasks, but the
+// budget still holds. A task that can't be found or read is still created,
+// with the unverified warning.
+func (c *Client) checkCreated(ctx context.Context, projectID string, pending map[string][]int, sent []TaskFields, rows []BulkRow) {
+	if len(pending) == 0 {
+		return
+	}
+	budget := len(pending)
+	found := map[string]Task{}
+	read, err := c.findInList(ctx, projectID, min(budget, listPagesMax), pending, found)
+	budget -= read
+	if err != nil {
+		budget = 0 // single reads would most likely fail the same way
+	} else {
+		err = errors.New("not found in the task list pages read, and not read on its own (at most one read per row)")
+	}
+	failed := map[string]error{}
+	for i := range rows {
+		id := rows[i].TaskID
+		idx, ok := pending[id]
+		if !ok || idx[0] != i { // not pending, or not the id's first row
+			continue
+		}
+		if _, ok := found[id]; ok {
+			continue
+		}
+		if budget == 0 {
+			break
+		}
+		budget--
+		t, gerr := c.Task(ctx, id)
+		if gerr != nil {
+			failed[id] = gerr
+			if !IsNotFound(gerr) {
+				break // the API is failing, don't spend more time on it
+			}
+			continue
+		}
+		t.Comments = nil // a new task has none, keep the rows alike
+		found[id] = t
+	}
+	for id, idx := range pending {
+		for _, i := range idx {
+			t, ok := found[id]
+			switch {
+			case ok:
+				t.Warnings = sent[i].mismatches(t)
+			case failed[id] != nil:
+				t = notVerified(id, projectID, sent[i], failed[id])
+			default:
+				t = notVerified(id, projectID, sent[i], err)
+			}
+			rows[i].Task = &t
+		}
+	}
+}
+
+// findInList reads up to pages pages of the project's recent tasks and
+// puts the pending ones into found. It stops early once all are found.
+// It returns the number of pages read.
+func (c *Client) findInList(ctx context.Context, projectID string, pages int, pending map[string][]int, found map[string]Task) (int, error) {
+	// created_date[from] takes a date in some zone the docs don't name.
+	// Two days before today in UTC is before today in every zone, with a
+	// day to spare for clock skew and a run that crosses midnight.
+	from := c.now().UTC().AddDate(0, 0, -2).Format("2006-01-02")
+	q := url.Values{"project_id": {projectID}, "created_date[from]": {from}}
+	date := c.dater(ctx)
+	seen, read := 0, 0
+	enough := func(raws []rawTask) bool {
+		for _, r := range raws[seen:] {
+			if _, ok := pending[string(r.ID)]; ok {
+				found[string(r.ID)] = r.task(date)
+			}
+		}
+		seen = len(raws)
+		read++
+		return len(found) == len(pending) || read == pages
+	}
+	_, err := getAll(ctx, c, "tasks", q, "tasks", enough)
+	return read, err
 }
 
 // TaskUpdate is one row of a bulk update.

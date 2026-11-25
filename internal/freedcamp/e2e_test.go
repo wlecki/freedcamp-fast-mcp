@@ -428,6 +428,20 @@ func TestE2EWrite(t *testing.T) {
 		if r.TaskID != "" {
 			ids = append(ids, r.TaskID)
 		}
+		// The check reads tasks with created_date[from]. If it hid the new
+		// tasks or was refused, the rows come back with a warning.
+		if r.Task != nil && len(r.Task.Warnings) > 0 {
+			t.Errorf("bulk create row %d has warnings: %v", r.Index, r.Task.Warnings)
+		}
+	}
+	// Does the server honour created_date[from]? Bulk create stays within
+	// its request budget either way, but it finds new tasks faster if so.
+	if env, err := c.get(ctx, "tasks", url.Values{"project_id": {p.ProjectID}, "created_date[from]": {"2100-01-01"}}); err != nil {
+		t.Errorf("tasks with created_date[from]: %v", err)
+	} else if got, _ := items[rawTask](env, "tasks"); len(got) > 0 {
+		t.Logf("created_date[from] is ignored: a filter from 2100 returned %d tasks", len(got))
+	} else {
+		t.Log("created_date[from] is honoured")
 	}
 	if len(ids) == 2 {
 		rep, err = c.UpdateTasks(ctx, []TaskUpdate{

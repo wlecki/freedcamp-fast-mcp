@@ -456,22 +456,21 @@ func TestCreateRefusedHasNoHint(t *testing.T) {
 func TestBulkCreateReadBackFailureIsCreated(t *testing.T) {
 	f := newFake(t)
 	f.json("POST tasks", ok(map[string]any{"tasks": []any{map[string]any{"id": "1528"}}}))
-	f.on("GET tasks/1528", func(*recorded) (int, any) { return 429, tooMany })
+	f.on("GET tasks", func(*recorded) (int, any) { return 429, tooMany })
 	rep, err := f.client(t).CreateTasks(ctx, "305", []NewTask{{Title: "a"}, {Title: "b"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := rep.Results[0]
-	if r.Status != "created" || r.TaskID != "1528" || r.Task == nil || len(r.Task.Warnings) != 1 {
-		t.Fatalf("row 0 = %+v", r)
+	for _, r := range rep.Results {
+		if r.Status != "created" || r.TaskID != "1528" || r.Task == nil || len(r.Task.Warnings) != 1 ||
+			!strings.Contains(r.Task.Warnings[0], "created but not verified") || !strings.Contains(r.Task.Warnings[0], "rate limited") {
+			t.Fatalf("row %d = %+v", r.Index, r)
+		}
 	}
-	if r := rep.Results[1]; r.Status != "error" || !strings.HasPrefix(r.Error, "not attempted: rate limited") {
-		t.Fatalf("row 1 = %+v", r)
+	if n := len(f.calls("POST tasks")); n != 2 {
+		t.Fatalf("POST calls = %d, want 2", n)
 	}
-	if n := len(f.calls("POST tasks")); n != 1 {
-		t.Fatalf("POST calls = %d, want 1", n)
-	}
-	if *rep.Created != 1 || rep.Failed != 1 {
+	if *rep.Created != 2 || rep.Failed != 0 {
 		t.Fatalf("counts: created %d failed %d", *rep.Created, rep.Failed)
 	}
 }

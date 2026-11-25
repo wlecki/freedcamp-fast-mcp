@@ -366,13 +366,7 @@ func taskIn(env *envelope, id string, date func(FlexInt) *string) (Task, bool) {
 // the write response is used instead when it has the task (the docs say it
 // answers like a GET).
 func (c *Client) writtenTask(ctx context.Context, env *envelope, id string, f TaskFields) (Task, error) {
-	var t Task
-	ok := false
-	// ms_id is not in the single-task docs, so never trust the write
-	// response for it.
-	if c.trustWrites && f.MilestoneID == nil {
-		t, ok = taskIn(env, id, c.dater(ctx))
-	}
+	t, ok := c.fromResponse(ctx, env, id, f)
 	if !ok {
 		var err error
 		if t, err = c.Task(ctx, id); err != nil {
@@ -381,6 +375,16 @@ func (c *Client) writtenTask(ctx context.Context, env *envelope, id string, f Ta
 	}
 	t.Warnings = f.mismatches(t)
 	return t, nil
+}
+
+// fromResponse returns the task from a write response, if
+// TrustWriteResponse is on and the response has it. ms_id is not in the
+// single-task docs, so a write that sets it never trusts the response.
+func (c *Client) fromResponse(ctx context.Context, env *envelope, id string, f TaskFields) (Task, bool) {
+	if !c.trustWrites || f.MilestoneID != nil {
+		return Task{}, false
+	}
+	return taskIn(env, id, c.dater(ctx))
 }
 
 // TaskFields are the editable fields of a task. Nil means "don't change".
@@ -507,18 +511,46 @@ func unverified(err error, check string) string {
 }
 
 // mayExist adds a hint to a failed create when the request may still have
-// gone through: a timeout, a dropped connection or an answer we couldn't
-// read. Retrying without checking could make a duplicate.
+// gone through. Retrying without checking could make a duplicate.
 func mayExist(err error, what, check string) error {
-	var e *Error
-	switch {
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-	case errors.As(err, &e) && e.Status == 0 && strings.HasPrefix(e.Message, "network error: "):
-	case errors.As(err, &e) && e.Status > 0 && e.Status < 400:
-	default:
+	if !mayHaveWorked(err) {
 		return err
 	}
 	return fmt.Errorf("%w; the %s may have been created anyway, check with %s before retrying", err, what, check)
+}
+
+// mayBePosted is mayExist for comments and replies.
+func mayBePosted(err error, what, check string) error {
+	if !mayHaveWorked(err) {
+		return err
+	}
+	return fmt.Errorf("%w; the %s may have been posted anyway, check with %s before retrying", err, what, check)
+}
+
+// mayHaveWorked reports whether a failed write may still have been saved:
+// a timeout, a dropped connection, an answer we couldn't read or a server
+// error (a gateway can lose the answer to a write that worked). Not when
+// the request was never sent, or the API refused it with a 4xx.
+func mayHaveWorked(err error) bool {
+	if wasNotSent(err) {
+		return false
+	}
+	var e *Error
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return true
+	case !errors.As(err, &e):
+		return false
+	case e.Status == 0:
+		return strings.HasPrefix(e.Message, "network error: ")
+	case e.Status < 400:
+		return true
+	}
+	switch e.Status {
+	case 500, 502, 503, 504, 416:
+		return true // the statuses retryable() resends for a GET
+	}
+	return false
 }
 
 // noID is the error for a create that Freedcamp accepted but whose
@@ -537,42 +569,50 @@ func noID(what, check string, err error) error {
 // success: the task has the id and a warning. An error there would make a
 // caller retry and create the task twice.
 func (c *Client) CreateTask(ctx context.Context, projectID string, f TaskFields) (Task, error) {
-	t, _, err := c.createTask(ctx, projectID, f)
-	return t, err
+	id, env, err := c.postTask(ctx, projectID, f)
+	if err != nil {
+		return Task{}, err
+	}
+	t, err := c.writtenTask(ctx, env, id, f)
+	if err != nil {
+		return notVerified(id, projectID, f, err), nil
+	}
+	return t, nil
 }
 
-// createTask is CreateTask that also returns the read-back error, so bulk
-// create can stop after a 429.
-func (c *Client) createTask(ctx context.Context, projectID string, f TaskFields) (t Task, readErr, err error) {
+// postTask sends the create and returns the new task id and the response.
+// Bulk create checks the tasks itself, at the end (see checkCreated).
+func (c *Client) postTask(ctx context.Context, projectID string, f TaskFields) (string, *envelope, error) {
 	if projectID == "" {
-		return Task{}, nil, invalid("project_id is required")
+		return "", nil, invalid("project_id is required")
 	}
 	if f.Title == nil || *f.Title == "" {
-		return Task{}, nil, invalid("title is required")
+		return "", nil, invalid("title is required")
 	}
 	if f.Status != nil {
-		return Task{}, nil, invalid("status can't be set when creating a task")
+		return "", nil, invalid("status can't be set when creating a task")
 	}
 	if err := f.validate(); err != nil {
-		return Task{}, nil, err
+		return "", nil, err
 	}
 	body := f.body()
 	body["project_id"] = projectID
 	env, err := c.post(ctx, "tasks", body)
 	if err != nil {
-		return Task{}, nil, mayExist(err, "task", "fc_tasks")
+		return "", nil, mayExist(err, "task", "fc_tasks")
 	}
 	created, err := items[rawTask](env, "tasks")
 	if err != nil || len(created) == 0 || created[0].ID == "" {
-		return Task{}, nil, noID("task", "fc_tasks", err)
+		return "", nil, noID("task", "fc_tasks", err)
 	}
-	id := string(created[0].ID)
-	t, readErr = c.writtenTask(ctx, env, id, f)
-	if readErr != nil {
-		t = Task{ID: id, Title: *f.Title, ProjectID: projectID,
-			Warnings: []string{unverified(readErr, "fc_task_get")}}
-	}
-	return t, readErr, nil
+	return string(created[0].ID), env, nil
+}
+
+// notVerified is the result for a task that was created but couldn't be
+// read back. err says why.
+func notVerified(id, projectID string, f TaskFields, err error) Task {
+	return Task{ID: id, Title: *f.Title, ProjectID: projectID,
+		Warnings: []string{unverified(err, "fc_task_get")}}
 }
 
 // UpdateTask edits a task and returns it as the API has it.
@@ -657,7 +697,7 @@ func (c *Client) AddTaskComment(ctx context.Context, taskID, text string) (Task,
 		return Task{}, invalid("task_id is required")
 	}
 	if err := c.addComment(ctx, AppTasks, taskID, text); err != nil {
-		return Task{}, err
+		return Task{}, mayBePosted(err, "comment", "fc_task_get")
 	}
 	t, err := c.Task(ctx, taskID)
 	if err != nil {

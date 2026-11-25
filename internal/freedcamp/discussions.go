@@ -342,7 +342,7 @@ func (c *Client) ReplyToDiscussion(ctx context.Context, id, text string) (Discus
 		return Discussion{}, invalid("discussion_id is required")
 	}
 	if err := c.addComment(ctx, AppDiscussions, id, text); err != nil {
-		return Discussion{}, err
+		return Discussion{}, mayBePosted(err, "reply", "fc_discussion_get")
 	}
 	d, err := c.Discussion(ctx, id)
 	if err != nil {

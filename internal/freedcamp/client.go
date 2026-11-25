@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -123,14 +124,14 @@ func New(cfg Config) (*Client, error) {
 		now:     cfg.Now,
 
 		trustWrites: cfg.TrustWriteResponse,
-		zone:        &zoneCache{},
+		zone:        newZoneCache(),
 	}
 	if cfg.TimeZone != "" {
 		loc, err := time.LoadLocation(cfg.TimeZone)
 		if err != nil {
 			return nil, fmt.Errorf("freedcamp: time zone %q is not a valid IANA name like Europe/Berlin: %v", cfg.TimeZone, err)
 		}
-		c.zone.loc = loc
+		c.zone.loc.Store(loc)
 	}
 	if c.base == "" {
 		c.base = DefaultBaseURL
@@ -183,6 +184,21 @@ func (e *Error) Error() string {
 		fmt.Fprintf(&b, " (Freedcamp error_id %d)", e.ErrorID)
 	}
 	return b.String()
+}
+
+// notSent wraps an error from before the request reached the server: a
+// limiter wait, a context that ended first or a failed dial. The message
+// is unchanged.
+type notSent struct{ err error }
+
+func (e *notSent) Error() string { return e.err.Error() }
+func (e *notSent) Unwrap() error { return e.err }
+
+// wasNotSent reports whether err says the request never reached the
+// server, so a write can't have happened.
+func wasNotSent(err error) bool {
+	var ns *notSent
+	return errors.As(err, &ns)
 }
 
 // IsNotFound reports whether err is an API 404.
@@ -239,12 +255,15 @@ func (c *Client) scrub(s string, q url.Values) string {
 
 // do sends one request and decodes the envelope. body, if not nil, is sent
 // as a raw JSON body, which is the current format in the docs.
-func (c *Client) do(ctx context.Context, method, path string, query url.Values, body any) (*envelope, error) {
+//
+// once sends a single attempt: no retries, and a 429 neither pauses nor
+// blocks the limiter. It is for lookups that have a fallback.
+func (c *Client) do(ctx context.Context, method, path string, query url.Values, body any, once bool) (*envelope, error) {
 	var payload []byte
 	if body != nil {
 		var err error
 		if payload, err = json.Marshal(body); err != nil {
-			return nil, fmt.Errorf("freedcamp: encoding request body: %w", err)
+			return nil, &notSent{fmt.Errorf("freedcamp: encoding request body: %w", err)}
 		}
 	}
 	if query == nil {
@@ -253,7 +272,7 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 
 	for attempt := 0; ; attempt++ {
 		if err := c.lim.wait(ctx); err != nil {
-			return nil, err
+			return nil, &notSent{err}
 		}
 
 		q := cloneValues(query)
@@ -266,7 +285,7 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		}
 		req, err := http.NewRequestWithContext(ctx, method, u, rd)
 		if err != nil {
-			return nil, &Error{Message: c.scrub(err.Error(), q)}
+			return nil, &notSent{&Error{Message: c.scrub(err.Error(), q)}}
 		}
 		req.Header.Set("User-Agent", c.ua)
 		req.Header.Set("Accept", "application/json")
@@ -274,18 +293,31 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 			req.Header.Set("Content-Type", "application/json")
 		}
 
+		if err := ctx.Err(); err != nil {
+			return nil, &notSent{err}
+		}
 		resp, err := c.http.Do(req)
 		if err != nil {
+			// A failed dial means no connection, so nothing was sent.
+			var op *net.OpError
+			dial := errors.As(err, &op) && op.Op == "dial"
 			if ctx.Err() != nil {
+				if dial {
+					return nil, &notSent{ctx.Err()}
+				}
 				return nil, ctx.Err()
 			}
 			// Only retry reads: a create that timed out may still have
 			// gone through, and retrying it would make a duplicate.
-			if method == http.MethodGet && attempt < len(c.backoff) {
+			if !once && method == http.MethodGet && attempt < len(c.backoff) {
 				c.lim.pause(c.now().Add(c.backoff[attempt]))
 				continue
 			}
-			return nil, &Error{Message: "network error: " + c.scrub(err.Error(), q)}
+			e := &Error{Message: "network error: " + c.scrub(err.Error(), q)}
+			if dial {
+				return nil, &notSent{e}
+			}
+			return nil, e
 		}
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 		resp.Body.Close()
@@ -322,6 +354,15 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 			return &env, nil
 		}
 
+		if status == http.StatusTooManyRequests && once {
+			// Leave the limiter alone: the next real request finds out
+			// about the limit by itself.
+			ra := retryAfter(resp.Header.Get("Retry-After"), c.now())
+			if ra <= 0 {
+				ra = rateLimitHint
+			}
+			return nil, rateLimitError(ra)
+		}
 		if status == http.StatusTooManyRequests {
 			// The 429s in a row are counted across all callers, so
 			// parallel calls share one round of backoff instead of each
@@ -344,7 +385,7 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 			c.lim.block(c.now().Add(ra))
 			return nil, rateLimitError(ra)
 		}
-		if c.retryable(method, status) && attempt < len(c.backoff) {
+		if !once && c.retryable(method, status) && attempt < len(c.backoff) {
 			// Move the shared gate, so every other request waits too.
 			c.lim.pause(c.now().Add(c.backoff[attempt]))
 			continue
@@ -430,18 +471,23 @@ func scrubbed(c *Client, e *Error, q url.Values) *Error {
 
 // Get sends a GET and returns the decoded envelope.
 func (c *Client) get(ctx context.Context, path string, query url.Values) (*envelope, error) {
-	return c.do(ctx, http.MethodGet, path, query, nil)
+	return c.do(ctx, http.MethodGet, path, query, nil, false)
+}
+
+// getOnce is get with a single attempt, see do.
+func (c *Client) getOnce(ctx context.Context, path string, query url.Values) (*envelope, error) {
+	return c.do(ctx, http.MethodGet, path, query, nil, true)
 }
 
 func (c *Client) post(ctx context.Context, path string, body any) (*envelope, error) {
 	if body == nil {
 		body = map[string]any{}
 	}
-	return c.do(ctx, http.MethodPost, path, nil, body)
+	return c.do(ctx, http.MethodPost, path, nil, body, false)
 }
 
 func (c *Client) delete(ctx context.Context, path string) (*envelope, error) {
-	return c.do(ctx, http.MethodDelete, path, nil, nil)
+	return c.do(ctx, http.MethodDelete, path, nil, nil, false)
 }
 
 // items decodes data.<key> into a slice. The API sometimes returns a single
