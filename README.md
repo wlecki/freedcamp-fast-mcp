@@ -13,8 +13,12 @@ Freedcamp.
 No releases yet. Build with Go 1.25 or newer:
 
 ```sh
-go build -o freedcamp-mcp ./cmd/freedcamp-mcp
+make install                           # to ~/.agents/mcp/freedcamp
+make install PREFIX=/usr/local/bin     # or anywhere else
 ```
+
+That's a static, stripped build (`CGO_ENABLED=0`, `-ldflags "-s -w"`). Run
+it again after pulling changes. `make build` puts the binary in the repo.
 
 ## Credentials
 
