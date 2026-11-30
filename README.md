@@ -10,7 +10,12 @@ Freedcamp.
 
 ## Install
 
-No releases yet. Build with Go 1.25 or newer:
+Download a binary for Linux, macOS or Windows (amd64 or arm64) from
+[Releases](https://github.com/wlecki/freedcamp-fast-mcp/releases), unpack it
+and put `freedcamp-mcp` somewhere on your disk. `freedcamp-mcp -version`
+prints the version.
+
+Or build it with Go 1.25 or newer:
 
 ```sh
 make install                           # to ~/.agents/mcp/freedcamp
@@ -109,9 +114,10 @@ fast with "retry in about N s" instead of hanging until the client times out.
 ## Not verified yet
 
 The code follows the
-[public API docs](https://freedcamp.com/help_/tutorials/wiki/wiki_public/view/DFaab),
-but the live test suite hasn't been run yet. The test fixtures come from doc
-examples. Things the live run should confirm:
+[public API docs](https://freedcamp.com/help_/tutorials/wiki/wiki_public/view/DFaab).
+The read-only live tests pass against a real account (auth, projects,
+groups, lists, tasks). The live write suite hasn't been run yet, and the
+write test fixtures come from doc examples. Things it should confirm:
 
 - the rate limit numbers above (they're guesses)
 - `ms_id` for a task's milestone and `f_archived` for archiving a list (not
@@ -146,3 +152,7 @@ cmd/freedcamp-mcp     main: credentials, stdio transport
 internal/server       MCP tools
 internal/freedcamp    API client
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
